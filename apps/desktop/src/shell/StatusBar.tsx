@@ -98,7 +98,7 @@ export function StatusBar() {
   const item = (i: ItemView, className: string) => {
     if (!i.clickable)
       return (
-        <span key={i.id} className={className} title={i.title}>
+        <span key={i.id} className={className} title={i.title} role={i.live ? "status" : undefined}>
           {i.text}
         </span>
       );

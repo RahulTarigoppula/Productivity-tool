@@ -3,7 +3,7 @@ import { FolderOpen, Download, FolderOutput } from "lucide-react";
 import JSZip from "jszip";
 import type { EngineHost } from "../../app/editor-api";
 import { readPartBytes } from "../office/ooxml";
-import { openBytes } from "../../app/actions";
+import { openBytesOrNote } from "../../app/actions";
 import { platform } from "../../platform";
 import { basename, join, stem } from "../../lib/paths";
 import { KindIcon } from "../../shell/icons";
@@ -154,7 +154,8 @@ export default function ArchiveEngine({ host }: { host: EngineHost }) {
   extractAllRef.current = extractAll;
   const open = async (e: Entry) => {
     const bytes = await read(e);
-    if (bytes) openBytes(basename(e.path), bytes, { notice: { text: `Opened from ${host.name}. Save it to keep a copy of your own.`, tone: "info" } });
+    // A Google Keep note in a Takeout ZIP (Takeout/Keep/*.json or *.html) opens as a note.
+    if (bytes) void openBytesOrNote(basename(e.path), bytes, { notice: { text: `Opened from ${host.name}. Save it to keep a copy of your own.`, tone: "info" } });
   };
   const save = async (e: Entry) => {
     const target = await platform.pickSave({ defaultPath: basename(e.path) });

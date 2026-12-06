@@ -4,6 +4,8 @@ import { ConversionRegistry, type Converter } from "../lib/convert";
 import { loadCsv, toTable, looksLikeHeader } from "../lib/csv";
 import { decodeText } from "../lib/textcodec";
 import { stem } from "../lib/paths";
+import type { PdfJob } from "../lib/pdfJob";
+import type { FontFile } from "../lib/pdfWriter";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const textOf = (b: Uint8Array) => decodeText(b).text;
@@ -145,31 +147,47 @@ export function jsonToTable(text: string): string[][] {
   }))];
 }
 
-/** Lay out plain text on A4 pages with a monospaced font. */
-export async function textToPdf(text: string, title: string): Promise<Uint8Array> {
-  // Every character becomes drawing commands; beyond this the window would run out of memory.
-  if (text.length > 20_000_000) throw new Error("This text is too long to turn into a PDF here. Export it as plain text or a Word document instead.");
-  const { PDFDocument, StandardFonts } = await import("@cantoo/pdf-lib");
-  const doc = await PDFDocument.create();
-  doc.setTitle(title);
-  const font = await doc.embedFont(StandardFonts.Courier);
-  const size = 10, lineH = 13, margin = 50, width = 595.28, height = 841.89;
-  const maxChars = Math.floor((width - margin * 2) / font.widthOfTextAtSize("M", size));
-  const lines: string[] = [];
-  for (const raw of text.replace(/\t/g, "    ").split("\n")) {
-    if (!raw) lines.push("");
-    for (let i = 0; i < raw.length; i += maxChars) lines.push(raw.slice(i, i + maxChars));
-  }
-  const perPage = Math.floor((height - margin * 2) / lineH);
-  for (let p = 0; p < Math.max(1, lines.length); p += perPage) {
-    const page = doc.addPage([width, height]);
-    lines.slice(p, p + perPage).forEach((l, i) => {
-      // Standard fonts only cover Windows-1252; replace anything else.
-      const safe = [...l].map((ch) => (ch.charCodeAt(0) < 256 || "€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ".includes(ch) ? ch : "?")).join("");
-      page.drawText(safe, { x: margin, y: height - margin - (i + 1) * lineH, size, font });
+/** Typesets a PDF (Markdown, plain text or a table) in a worker, stopped if it runs too long (where
+ *  workers exist; tests run it directly). Fonts for scripts the bundled fonts lack come from the
+ *  Office pack when it is installed. */
+async function pdfOffThread(job: PdfJob): Promise<Uint8Array> {
+  const scan = job.kind === "table" ? job.rows.map((r) => r.join(" ")).join("\n") : job.text;
+  const fallbacks = await fallbackFonts(scan);
+  if (typeof Worker === "undefined") return (await import("../lib/pdfJob")).runPdfJob(job, fallbacks);
+  const worker = new Worker(new URL("../lib/pdfExport.worker.ts", import.meta.url), { type: "module" });
+  try {
+    return await new Promise<Uint8Array>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("This document is too long or complex to turn into a PDF here.")), Math.max(60_000, scan.length / 20));
+      worker.onmessage = (e: MessageEvent<{ bytes?: Uint8Array; error?: string }>) => {
+        clearTimeout(timer);
+        if (e.data.bytes) resolve(e.data.bytes);
+        else reject(new Error(e.data.error ?? "Conversion failed."));
+      };
+      worker.onerror = (e) => {
+        clearTimeout(timer);
+        reject(new Error(e.message || "Conversion failed."));
+      };
+      worker.postMessage({ job, fallbacks });
     });
+  } finally {
+    worker.terminate();
   }
-  return doc.save();
+}
+
+async function fallbackFonts(text: string): Promise<FontFile[]> {
+  try {
+    const { uncoveredChars, packFallbackFonts } = await import("../lib/pdfFonts");
+    if (!uncoveredChars(text).length) return [];
+    const { platform } = await import("../platform");
+    const info = await platform.officePack();
+    if (!info.available || !info.location) return [];
+    const base = info.location.replace(/[\\/]+$/, "");
+    const sep = /^[a-z]:\\|^\\\\/i.test(base) ? "\\" : "/";
+    return await packFallbackFonts(text, (p) => platform.readFile(base + sep + p.split("/").join(sep)));
+  } catch {
+    // Without the pack those characters show as boxes; the rest of the document is unaffected.
+    return [];
+  }
 }
 
 async function pdfToImages(bytes: Uint8Array): Promise<{ suffix: string; bytes: Uint8Array }[]> {
@@ -223,6 +241,38 @@ async function imageToPdf(bytes: Uint8Array, isPng: boolean): Promise<Uint8Array
   return doc.save();
 }
 
+/** Whether Markdown has pictures (`![description](address)`), and whether any of them comes from
+ *  a file rather than being carried inline (a data:image/ address). One pass over the text, however
+ *  many `![` it has, and remembered for the last text asked about (the export dialog asks for
+ *  each route). */
+let lastPictures: { text: string; any: boolean; fromFiles: boolean } | null = null;
+export function pictureRefs(text: string): { any: boolean; fromFiles: boolean } {
+  if (lastPictures?.text === text) return { any: lastPictures.any, fromFiles: lastPictures.fromFiles };
+  let any = false;
+  let fromFiles = false;
+  // The `]` that closes the description of the `![` at hand (the first one after it), found once
+  // for all the `![` before it, and what follows it.
+  let close = -1;
+  let closeKind: "none" | "inline" | "file" = "none";
+  for (let i = text.indexOf("!["); i !== -1 && !fromFiles; i = text.indexOf("![", i + 2)) {
+    if (close < i + 2) {
+      close = text.indexOf("]", i + 2);
+      if (close === -1) break;
+      closeKind = "none";
+      if (text[close + 1] === "(") {
+        let j = close + 2;
+        while (j < text.length && /\s/.test(text[j])) j++;
+        if (text[j] === "<") j++;
+        closeKind = text.startsWith("data:image/", j) ? "inline" : "file";
+      }
+    }
+    if (closeKind !== "none") any = true;
+    if (closeKind === "file") fromFiles = true;
+  }
+  lastPictures = { text, any, fromFiles };
+  return { any, fromFiles };
+}
+
 const c = (from: string, to: string, quality: Converter["quality"], run: Converter["run"], loses?: Converter["loses"]): Converter => ({ id: `${from}->${to}`, from, to, quality, run, loses });
 
 /** Markdown → Word in a worker, stopped if it runs too long (where workers exist; tests run it directly). */
@@ -261,22 +311,18 @@ export function buildRegistry(): ConversionRegistry {
     div.innerHTML = html;
     return one(enc((div.innerText || div.textContent || "").replace(/\n{3,}/g, "\n\n").trim() + "\n"));
   }, "Formatting such as headings, bold and links becomes plain text."));
-  r.register(c("txt", "pdf", "exact", async ({ bytes, name }) => one(await textToPdf(textOf(bytes), stem(name)))));
+  r.register(c("txt", "pdf", "exact", async ({ bytes, name }) => one(await pdfOffThread({ kind: "txt", text: textOf(bytes), title: stem(name) }))));
   // Word documents, written natively (headings, lists, tables, links and styles stay structured).
   r.register(c("md", "docx", "good", async ({ bytes, name }) => {
     return one(await markdownToDocxOffThread(textOf(bytes), stem(name)));
-  }, (text) => (/!\[[^\]]*\]\(/.test(text) ? "Images are left out (their descriptions are kept)." : null)));
+  }, (text) => (pictureRefs(text).any ? "Images are left out (their descriptions are kept)." : null)));
   r.register(c("txt", "docx", "exact", async ({ bytes, name }) => {
     const { textToDocx } = await import("../lib/docxWriter");
     return one(await textToDocx(textOf(bytes), stem(name), !/\.(txt|text|log)$/i.test(name)));
   }));
-  // Markdown straight to PDF is a plain-text PDF; the formatted route is Print.
-  r.register(c("md", "pdf", "text", async ({ bytes, name }) => {
-    const html = await markdownToHtml(textOf(bytes), { forExport: true });
-    const div = document.createElement("div");
-    div.innerHTML = html;
-    return one(await textToPdf((div.innerText || div.textContent || "").replace(/\n{3,}/g, "\n\n").trim() + "\n", stem(name)));
-  }, "Plain text only: headings, bold and links are not formatted."));
+  // Markdown straight to PDF, typeset: headings, lists, tables, code, links and page numbers.
+  r.register(c("md", "pdf", "good", async ({ bytes, name }) => one(await pdfOffThread({ kind: "md", text: textOf(bytes), title: stem(name) })),
+    (text) => (pictureRefs(text).fromFiles ? "Pictures from files are left out (their descriptions are kept)." : null)));
   r.register(c("txt", "html", "exact", async ({ bytes, name }) => one(enc(htmlDocument(stem(name), `<pre>${escHtml(textOf(bytes))}</pre>`)))));
   // Tables
   const table = (b: Uint8Array, ext: string) => toTable(loadCsv(b, ext));
@@ -294,7 +340,10 @@ export function buildRegistry(): ConversionRegistry {
       return rows.map((r) => r.map((cell, i) => cell.slice(0, 40).padEnd(widths[i])).join("  ").trimEnd()).join("\n") + "\n";
     };
     r.register(c(src, "txt", "good", async ({ bytes }) => one(enc(aligned(bytes))), "Columns are lined up with spaces; very long cells are shortened."));
-    r.register(c(src, "pdf", "good", async ({ bytes, name }) => one(await textToPdf(aligned(bytes), stem(name))), "A plain table in a fixed-width font; very long cells are shortened."));
+    r.register(c(src, "pdf", "good", async ({ bytes, name, hints }) => {
+      const rows = table(bytes, src);
+      return one(await pdfOffThread({ kind: "table", rows, header: hints?.header ?? looksLikeHeader(rows), title: stem(name) }));
+    }, "Values only, as a table; cells longer than 5,000 characters are shortened."));
   }
   for (const src of ["csv", "tsv"]) {
     // Excel workbooks: numbers stay numbers, IDs with leading zeros stay text.
@@ -365,16 +414,18 @@ export function sourceFormat(name: string, kind: string): string {
   if (kind === "csv") return ext === "tsv" || ext === "tab" ? "tsv" : "csv";
   if (kind === "text") return ext === "json" ? "json" : ext === "html" || ext === "htm" ? "html" : "txt";
   if (kind === "image") return ext === "jpeg" ? "jpg" : ext;
+  // A comparison exports its differences itself (as a .diff); the shared converters do not apply.
+  if (kind === "compare") return "compare";
   return ext;
 }
 
 /** The formats most people want from each kind of file, in order ("print" is the formatted PDF).
  *  Export lists these first and puts the others under "More formats". */
 export const PREFERRED_EXPORTS: Record<string, string[]> = {
-  md: ["docx", "print", "html"],
+  md: ["docx", "pdf", "print", "html"],
   txt: ["pdf", "docx", "print"],
-  csv: ["xlsx", "print", "pdf"],
-  tsv: ["xlsx", "print", "pdf"],
+  csv: ["xlsx", "pdf", "print"],
+  tsv: ["xlsx", "pdf", "print"],
   json: ["csv", "print"],
   html: ["pdf", "print"],
   docx: ["md", "html", "print"],

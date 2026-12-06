@@ -1,104 +1,132 @@
-/* Design tokens (docs/plans/07-ux-ui-design.md). Light, dark and follow-system. */
+/* Design tokens (docs/plans/07-ux-ui-design.md). Light, dark and follow-system.
+   The window frame (tabs, side panels, status) sits on a softly tinted "chrome"; the document is
+   a raised canvas on top of it. Text colours keep at least 4.5:1 on the surfaces they sit on. */
 :root {
   --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
   --font-doc: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Georgia, serif;
   --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", monospace;
 
-  --radius-s: 4px;
-  --radius-m: 6px;
-  --radius-l: 10px;
+  --radius-s: 6px;
+  --radius-m: 8px;
+  --radius-l: 12px;
+  --radius-xl: 16px;
 
-  --row-tabs: 40px;
-  --row-toolbar: 40px;
-  --row-status: 26px;
+  --row-tabs: 44px;
+  --row-toolbar: 42px;
+  --row-status: 28px;
   --pad: 12px;
+  /* Room between the window frame and the canvas. */
+  --gutter: 8px;
 
-  --motion: 120ms;
-  --shadow-pop: 0 10px 34px rgba(0, 0, 0, 0.16), 0 2px 8px rgba(0, 0, 0, 0.08);
+  --motion: 140ms;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --shadow-1: 0 1px 2px rgba(17, 20, 38, 0.06), 0 1px 1px rgba(17, 20, 38, 0.04);
+  --shadow-2: 0 2px 6px rgba(17, 20, 38, 0.07), 0 1px 2px rgba(17, 20, 38, 0.06);
+  --shadow-canvas: 0 0 0 1px rgba(17, 20, 38, 0.06), 0 1px 3px rgba(17, 20, 38, 0.06), 0 8px 24px -12px rgba(17, 20, 38, 0.12);
+  --shadow-pop: 0 0 0 1px rgba(17, 20, 38, 0.06), 0 16px 48px -8px rgba(17, 20, 38, 0.24), 0 4px 12px rgba(17, 20, 38, 0.08);
 
-  --bg: #f4f4f6;
-  --chrome: #f4f4f6;
+  --bg: #eceef3;
+  --chrome: #eceef3;
   --surface: #ffffff;
-  --surface-2: #f7f7f9;
-  --hover: rgba(20, 20, 40, 0.06);
-  --press: rgba(20, 20, 40, 0.1);
-  --border: #e2e2e8;
-  --border-strong: #cdcdd6;
+  --surface-2: #f6f7f9;
+  --hover: rgba(24, 28, 52, 0.06);
+  --press: rgba(24, 28, 52, 0.1);
+  --border: #e3e5eb;
+  --border-strong: #cdd0d8;
   /* Edges that show where a control is (text boxes, switches): at least 3:1 on every surface. */
-  --control-edge: #85858f;
-  --text: #1c1c22;
-  --text-2: #565662;
-  --text-3: #6b6b76;
-  --accent: #3d57d9;
+  --control-edge: #83878f;
+  --text: #16181d;
+  --text-2: #4e535e;
+  --text-3: #5b606b;
+  --accent: #4f46e5;
+  --accent-2: #7c3aed;
   --accent-text: #ffffff;
-  --accent-soft: rgba(69, 96, 230, 0.12);
-  --selection: rgba(69, 96, 230, 0.2);
-  --ok: #218a4f;
-  --warn: #8f5500;
-  --warn-soft: #fff4dd;
-  --danger: #c4314b;
-  --danger-soft: #fde7ea;
+  --accent-soft: rgba(79, 70, 229, 0.1);
+  --accent-ring: rgba(79, 70, 229, 0.35);
+  --selection: rgba(79, 70, 229, 0.18);
+  --brand: linear-gradient(135deg, #6366f1 0%, #8b5cf6 55%, #d946ef 100%);
+  --ok: #16834a;
+  --warn: #8a5300;
+  --warn-soft: #fff4dc;
+  --danger: #c22d47;
+  --danger-soft: #fde8eb;
   --danger-text: #ffffff;
-  --info-soft: #e8edff;
+  --info-soft: #eceefe;
+  /* Compare view: tints of --ok (added, right side) and --danger (removed, left side). Body text
+     keeps 11:1 or more on them; changed words are drawn in --text on the stronger tint. */
+  --diff-add-line: rgba(33, 138, 79, 0.06);
+  --diff-add-word: rgba(33, 138, 79, 0.2);
+  --diff-del-line: rgba(196, 49, 75, 0.06);
+  --diff-del-word: rgba(196, 49, 75, 0.2);
+  --diff-gap: rgba(20, 20, 40, 0.13);
 
   /* File kinds. As text on their own 12% tint (format badges) they keep 4.5:1. */
-  --k-text: #5f6673;
-  --k-markdown: #3f58d6;
-  --k-csv: #187650;
-  --k-pdf: #b73a33;
-  --k-docx: #2b62c9;
-  --k-xlsx: #1a7443;
-  --k-pptx: #ab4723;
-  --k-image: #7d46c7;
-  --k-json: #9f5200;
+  --k-text: #5b6170;
+  --k-markdown: #4f46e5;
+  --k-csv: #137a4c;
+  --k-pdf: #c0352d;
+  --k-docx: #2563c9;
+  --k-xlsx: #15753f;
+  --k-pptx: #b24a1e;
+  --k-image: #7c3fc4;
+  --k-json: #9a5000;
 
   --syn-keyword: #a626a4;
-  --syn-string: #2b7a3d;
-  --syn-number: #b35c00;
-  --syn-comment: #666670;
-  --syn-func: #2c5fd6;
+  --syn-string: #22783a;
+  --syn-number: #b05600;
+  --syn-comment: #686d78;
+  --syn-func: #3253d1;
   --syn-type: #b0452c;
-  --syn-prop: #1d6b8f;
-  --syn-meta: #6f42c1;
-  --syn-heading: #1c1c22;
-  --syn-link: #4560e6;
+  --syn-prop: #17698d;
+  --syn-meta: #6d3fc0;
+  --syn-heading: #16181d;
+  --syn-link: #4f46e5;
   color-scheme: light;
 }
 
 :root[data-density="compact"] {
-  --row-tabs: 34px;
-  --row-toolbar: 34px;
+  --row-tabs: 38px;
+  --row-toolbar: 36px;
   --row-status: 24px;
   --pad: 8px;
+  --gutter: 6px;
 }
 
-
 :root[data-theme="dark"] {
-  --bg: #18181c;
-  --chrome: #1d1d22;
-  --surface: #232328;
-  --surface-2: #28282e;
-  --hover: rgba(255, 255, 255, 0.07);
-  --press: rgba(255, 255, 255, 0.12);
-  --border: #33333a;
-  --border-strong: #45454e;
-  --control-edge: #7a7a84;
+  --bg: #0f1014;
+  --chrome: #0f1014;
+  --surface: #191a1f;
+  --surface-2: #202127;
+  --hover: rgba(255, 255, 255, 0.065);
+  --press: rgba(255, 255, 255, 0.11);
+  --border: #2a2b32;
+  --border-strong: #3c3d46;
+  --control-edge: #7a7c86;
   --text: #ececf1;
-  --text-2: #a9a9b4;
-  --text-3: #8e8e99;
-  --accent: #8ca0ff;
-  --accent-text: #11131c;
-  --accent-soft: rgba(129, 151, 255, 0.16);
-  --selection: rgba(129, 151, 255, 0.3);
+  --text-2: #b0b2bd;
+  --text-3: #92949f;
+  --accent: #8b8ff8;
+  --accent-2: #b794f6;
+  --accent-text: #0e0f1a;
+  --accent-soft: rgba(139, 143, 248, 0.15);
+  --accent-ring: rgba(139, 143, 248, 0.45);
+  --selection: rgba(139, 143, 248, 0.3);
+  --brand: linear-gradient(135deg, #818cf8 0%, #a78bfa 55%, #e879f9 100%);
   --ok: #4cc283;
   --warn: #e3a33b;
-  --warn-soft: #3a2f1a;
+  --warn-soft: #382c17;
   --danger: #ff6b81;
-  --danger-soft: #3d2229;
+  --danger-soft: #3a2027;
   --danger-text: #1d1013;
-  --info-soft: #262c45;
-  --k-text: #a3a9b5;
-  --k-markdown: #8fa1ff;
+  --info-soft: #23264a;
+  --k-text: #a6abb8;
+  --k-markdown: #9ba0ff;
+  --diff-add-line: rgba(76, 194, 131, 0.11);
+  --diff-add-word: rgba(76, 194, 131, 0.27);
+  --diff-del-line: rgba(255, 107, 129, 0.11);
+  --diff-del-word: rgba(255, 107, 129, 0.27);
+  --diff-gap: rgba(255, 255, 255, 0.11);
   --k-csv: #4fc28a;
   --k-pdf: #ff8077;
   --k-docx: #82a6ff;
@@ -106,17 +134,20 @@
   --k-pptx: #ff9469;
   --k-image: #c4a0ff;
   --k-json: #eda462;
-  --shadow-pop: 0 12px 40px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.35);
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-2: 0 2px 8px rgba(0, 0, 0, 0.45);
+  --shadow-canvas: 0 0 0 1px rgba(255, 255, 255, 0.055), 0 10px 30px -10px rgba(0, 0, 0, 0.6);
+  --shadow-pop: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 20px 56px -8px rgba(0, 0, 0, 0.7), 0 4px 12px rgba(0, 0, 0, 0.4);
   --syn-keyword: #d590e8;
   --syn-string: #8fcf8a;
   --syn-number: #f0a868;
-  --syn-comment: #a3a3ae;
-  --syn-func: #86a8ff;
+  --syn-comment: #a3a5b0;
+  --syn-func: #8ea8ff;
   --syn-type: #f08f73;
   --syn-prop: #6ec6e6;
   --syn-meta: #b9a0ff;
   --syn-heading: #ececf1;
-  --syn-link: #8197ff;
+  --syn-link: #9ba0ff;
   color-scheme: dark;
 }
 

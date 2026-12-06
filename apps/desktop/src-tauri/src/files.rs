@@ -3,8 +3,13 @@
 use serde::Serialize;
 use std::fs;
 use std::io::{Read, Write};
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
+
+use crate::doctext;
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -180,6 +185,10 @@ pub struct SearchHit {
     pub line: usize,
     pub col: usize,
     pub text: String,
+    /// Where a hit inside a Word, Excel or PowerPoint file is ("Paragraph 3", "Budget!B4",
+    /// "Slide 2"); absent for text files, whose hits are by line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loc: Option<String>,
 }
 
 pub struct SearchOptions {
@@ -193,7 +202,54 @@ fn looks_binary(bytes: &[u8]) -> bool {
     bytes.iter().take(8000).any(|b| *b == 0)
 }
 
-/// Search text files under `root` for `query`, line by line.
+/// Up to 240 characters of `text` around a match at byte `start`: a match deep inside a long
+/// paragraph is shown with some text before it, not cut off.
+fn snippet(text: &str, start: usize) -> String {
+    let before = text[..start].chars().count();
+    if before <= 80 {
+        return text.chars().take(240).collect();
+    }
+    let skip = before - 60;
+    let mut s = String::from("\u{2026}");
+    s.extend(text.chars().skip(skip).take(239));
+    s
+}
+
+/// Searches that can be cancelled, by the id the interface gave them. A cancel that arrives
+/// before its search starts is kept until the search starts (and then stops it at once).
+static SEARCHES: Mutex<Option<HashMap<u64, Arc<AtomicBool>>>> = Mutex::new(None);
+
+fn search_flag(id: u64) -> Arc<AtomicBool> {
+    let mut map = SEARCHES.lock().unwrap_or_else(|e| e.into_inner());
+    let map = map.get_or_insert_with(HashMap::new);
+    // Cancels whose search already ended (or never came) are forgotten once there are many.
+    if map.len() > 256 {
+        map.retain(|_, f| Arc::strong_count(f) > 1);
+    }
+    map.entry(id).or_insert_with(|| Arc::new(AtomicBool::new(false))).clone()
+}
+
+/// Stop the search the interface started with `id` (it returns what it found so far, which the
+/// interface no longer wants).
+pub fn cancel_search(id: u64) {
+    search_flag(id).store(true, Ordering::Relaxed);
+}
+
+/// `search`, cancellable with `cancel_search(id)` while it runs.
+pub fn search_with_id(root: &Path, query: &str, opts: &SearchOptions, id: Option<u64>) -> Result<Vec<SearchHit>, String> {
+    let Some(id) = id else { return search(root, query, opts) };
+    let flag = search_flag(id);
+    let out = doctext::with_cancel(flag.clone(), || search(root, query, opts));
+    let mut map = SEARCHES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(map) = map.as_mut() {
+        map.remove(&id);
+    }
+    out
+}
+
+/// Search text files under `root` for `query`, line by line, and the text inside Word, Excel and
+/// PowerPoint files, by paragraph, cell and slide. PDFs are searched by the interface (PDF.js).
+/// A search run inside `doctext::with_cancel` stops soon after its flag is set.
 pub fn search(root: &Path, query: &str, opts: &SearchOptions) -> Result<Vec<SearchHit>, String> {
     if query.is_empty() {
         return Ok(vec![]);
@@ -208,10 +264,41 @@ pub fn search(root: &Path, query: &str, opts: &SearchOptions) -> Result<Vec<Sear
         .map_err(|e| format!("Invalid search pattern: {e}"))?;
     let mut hits = Vec::new();
     for entry in walker(root).flatten() {
+        if doctext::cancelled() {
+            return Ok(hits);
+        }
         if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
             continue;
         }
         let path = entry.path();
+        if let Some(kind) = doctext::kind_of(path) {
+            let shown = path.to_string_lossy().to_string();
+            let mut full = false;
+            let before = hits.len();
+            // A file that trips a fault in the reader is left out; the search goes on.
+            let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = doctext::extract_file(path, kind, &mut |line, loc, text| {
+                    if let Some(m) = re.find(text) {
+                        let col = text[..m.start()].chars().count() + 1;
+                        hits.push(SearchHit { path: shown.clone(), line, col, text: snippet(text, m.start()), loc: Some(loc.to_string()) });
+                        full = hits.len() >= opts.max_hits;
+                    }
+                    !full && !doctext::cancelled()
+                });
+            }));
+            if ok.is_err() {
+                hits.truncate(before);
+                full = false;
+            }
+            if full {
+                return Ok(hits);
+            }
+            continue;
+        }
+        // PDFs are searched by the interface with PDF.js; their raw bytes are never text hits.
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+            continue;
+        }
         if fs::metadata(path).map(|m| m.len() > 20 * 1024 * 1024).unwrap_or(true) {
             continue;
         }
@@ -221,10 +308,13 @@ pub fn search(root: &Path, query: &str, opts: &SearchOptions) -> Result<Vec<Sear
         }
         let text = String::from_utf8_lossy(&bytes);
         for (i, line) in text.lines().enumerate() {
+            if i % 65_536 == 65_535 && doctext::cancelled() {
+                return Ok(hits);
+            }
             if let Some(m) = re.find(line) {
                 let col = line[..m.start()].chars().count();
                 let preview: String = line.trim_end().chars().take(240).collect();
-                hits.push(SearchHit { path: path.to_string_lossy().to_string(), line: i + 1, col: col + 1, text: preview });
+                hits.push(SearchHit { path: path.to_string_lossy().to_string(), line: i + 1, col: col + 1, text: preview, loc: None });
                 if hits.len() >= opts.max_hits {
                     return Ok(hits);
                 }
@@ -303,6 +393,100 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].line, 2);
         assert_eq!(hits[0].col, 1);
+    }
+
+    #[test]
+    fn search_reads_inside_office_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus");
+        for f in ["report.docx", "budget.xlsx", "deck.pptx", "sample.pdf"] {
+            fs::copy(corpus.join(f), dir.path().join(f)).unwrap();
+        }
+        fs::write(dir.path().join("notes.md"), "Rent is due\n").unwrap();
+        // A damaged file with an Office name is skipped without failing the search.
+        fs::write(dir.path().join("broken.docx"), "not a zip").unwrap();
+        let opts = SearchOptions { case_sensitive: false, regex: false, whole_word: true, max_hits: 50 };
+        let find = |q: &str| {
+            let mut h = search(dir.path(), q, &opts).unwrap();
+            h.sort_by(|a, b| a.path.cmp(&b.path));
+            h.into_iter().map(|h| (Path::new(&h.path).file_name().unwrap().to_string_lossy().to_string(), h.loc, h.text)).collect::<Vec<_>>()
+        };
+        assert_eq!(find("steadily"), vec![("report.docx".into(), Some("Paragraph 4".into()), "Revenue grew steadily.".into())]);
+        assert_eq!(
+            find("rent"),
+            vec![("budget.xlsx".into(), Some("Budget!A2".into()), "Rent".into()), ("notes.md".into(), None, "Rent is due".into())]
+        );
+        assert_eq!(find("Android"), vec![("deck.pptx".into(), Some("Slide 1".into()), "Windows first, then Android".into())]);
+        assert_eq!(find("Second sheet"), vec![("budget.xlsx".into(), Some("Notes!A1".into()), "Second sheet".into())]);
+        // The PDF is left to the interface; its compressed bytes never produce hits here.
+        assert!(find("marigold2").is_empty());
+        // The hit limit holds inside a document too.
+        let one = search(dir.path(), "e", &SearchOptions { case_sensitive: false, regex: false, whole_word: false, max_hits: 1 }).unwrap();
+        assert_eq!(one.len(), 1);
+    }
+
+    #[test]
+    fn a_cancelled_search_stops_and_others_go_on() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..50 {
+            fs::write(dir.path().join(format!("{i:02}.md")), "needle\n").unwrap();
+        }
+        let opts = SearchOptions { case_sensitive: false, regex: false, whole_word: false, max_hits: 1000 };
+        // Cancelled before it starts: it finds nothing.
+        cancel_search(7);
+        assert!(search_with_id(dir.path(), "needle", &opts, Some(7)).unwrap().is_empty());
+        // Another search (another id) is not affected.
+        assert_eq!(search_with_id(dir.path(), "needle", &opts, Some(8)).unwrap().len(), 50);
+        assert_eq!(search(dir.path(), "needle", &opts).unwrap().len(), 50);
+        // Nothing is left registered.
+        assert!(SEARCHES.lock().unwrap().as_ref().is_none_or(|m| !m.contains_key(&7) && !m.contains_key(&8)));
+    }
+
+    #[test]
+    fn a_cancelled_search_stops_inside_a_large_office_file() {
+        // One workbook whose sheet is a long run of empty cells: no text is handed out, so only
+        // the scanner's own check can stop it.
+        let dir = tempfile::tempdir().unwrap();
+        let mut sheet = String::from("<worksheet><sheetData><row>");
+        while sheet.len() < 40 << 20 {
+            sheet.push_str("<c/>");
+        }
+        sheet.push_str("</row></sheetData></worksheet>");
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).compression_level(Some(1));
+        for (n, c) in [
+            ("xl/workbook.xml", r#"<workbook><sheets><sheet name="S" r:id="r1"/></sheets></workbook>"#),
+            ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="r1" Target="worksheets/s.xml"/></Relationships>"#),
+            ("xl/worksheets/s.xml", sheet.as_str()),
+        ] {
+            w.start_file(n, o).unwrap();
+            w.write_all(c.as_bytes()).unwrap();
+        }
+        fs::write(dir.path().join("big.xlsx"), w.finish().unwrap().into_inner()).unwrap();
+        let opts = SearchOptions { case_sensitive: false, regex: false, whole_word: false, max_hits: 10 };
+        let t = std::time::Instant::now();
+        let _ = search(dir.path(), "zzz", &opts).unwrap();
+        let full = t.elapsed();
+        let flag = Arc::new(AtomicBool::new(false));
+        let f2 = flag.clone();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            f2.store(true, Ordering::Relaxed);
+        });
+        let t = std::time::Instant::now();
+        let _ = doctext::with_cancel(flag, || search(dir.path(), "zzz", &opts)).unwrap();
+        let cut = t.elapsed();
+        stopper.join().unwrap();
+        eprintln!("office search: full {full:?}, cancelled after 20 ms: {cut:?}");
+        assert!(cut < full / 2 || cut.as_millis() < 200, "full {full:?}, cancelled {cut:?}");
+    }
+
+    #[test]
+    fn snippets_keep_the_match_in_view() {
+        let long = format!("{}needle and more", "x".repeat(500));
+        let s = snippet(&long, 500);
+        assert!(s.starts_with('\u{2026}') && s.contains("needle") && s.chars().count() <= 240);
+        assert_eq!(snippet("short needle", 6), "short needle");
     }
 
     #[test]

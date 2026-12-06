@@ -24,6 +24,8 @@ open = "5"
 url = "2"
 tauri-plugin-fs = "2"
 base64 = "0.22"
+# Folder search reads the text inside Word, Excel and PowerPoint files (ZIP archives, deflate only).
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-single-instance = "2"

@@ -11,7 +11,7 @@ let hiddenAt = 0;
 function ensureTip(): HTMLDivElement {
   if (!tip) {
     tip = document.createElement("div");
-    tip.className = "tooltip";
+    tip.className = "app-tooltip";
     tip.setAttribute("role", "tooltip");
     document.body.appendChild(tip);
   }

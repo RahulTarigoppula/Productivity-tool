@@ -54,6 +54,8 @@ export function handleShortcut(e: KeyLike): boolean {
       if (t?.closest?.('input, textarea, [role="grid"], .tab-rename')) handled = false;
       else window.dispatchEvent(new CustomEvent("app:rename-tab", { detail: tab.id }));
     }
+    // F7 and Shift+F7 move between the changes of a comparison, wherever the keyboard is in it.
+    else if (e.key === "F7" && !mod && !e.altKey && tab?.kind === "compare" && !s.dialog && !s.palette.open) runCommand(e.shiftKey ? "compare.prev" : "compare.next");
     else if (e.key === "F6" && !mod && !e.altKey) {
       // A dialog or the palette keeps the keyboard while it is open.
       if (!document.querySelector('[aria-modal="true"]')) cycleRegions(e.shiftKey ? -1 : 1);
@@ -67,9 +69,10 @@ export function handleShortcut(e: KeyLike): boolean {
     // never prints the app window itself.
     else if (k === "p" && !e.shiftKey) {
       if (!tab) openPalette("");
-      else if (!["binary", "media", "archive"].includes(tab.kind) && !tab.error) void runCommand("file.print");
+      else if (!["binary", "media", "archive", "compare"].includes(tab.kind) && !tab.error) void runCommand("file.print");
     }
     else if (k === "n" && !e.shiftKey) newFile("markdown");
+    else if (k === "d" && e.altKey && !e.shiftKey) void runCommand("file.today");
     else if (k === "o" && !e.shiftKey) void pickAndOpen();
     else if (k === "s" && tab) {
       // Holding the keys down repeats them; that is still one save.

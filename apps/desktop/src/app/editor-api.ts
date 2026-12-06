@@ -25,6 +25,8 @@ export interface StatusItem {
   title?: string;
   onClick?: () => void;
   align?: "middle" | "right";
+  /** Read out by screen readers when it changes (for example the number of differences). */
+  live?: boolean;
 }
 
 export interface OutlineItem {

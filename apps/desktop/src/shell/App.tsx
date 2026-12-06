@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useStore, getState, setState } from "../app/store";
-import { startup, openPath, handleExternalChange, flushAll, persistSession, openBytes } from "../app/actions";
+import { startup, openPath, handleExternalChange, flushAll, persistSession, openBytesOrNote } from "../app/actions";
 import { installKeys } from "../app/keys";
 import { toggleFocusMode } from "../app/commands";
 import { platform } from "../platform";
@@ -61,7 +61,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    void startup();
+    void startup().finally(() => void import("../app/warmup").then((m) => m.warmUp()));
     const offKeys = installKeys();
     const offChange = platform.onFileChanged(handleExternalChange);
     const offOpen = platform.onOpenFiles((paths) => paths.forEach((p) => void openPath(p)));
@@ -103,7 +103,8 @@ export function App() {
     if (platform.kind === "tauri" || !e.dataTransfer.files.length) return;
     e.preventDefault();
     setDragOver(false);
-    for (const f of Array.from(e.dataTransfer.files)) openBytes(f.name, new Uint8Array(await f.arrayBuffer()));
+    // A dropped note export (Google Keep, Evernote, Samsung Notes…) opens as a Markdown note.
+    for (const f of Array.from(e.dataTransfer.files)) await openBytesOrNote(f.name, new Uint8Array(await f.arrayBuffer()));
   };
 
   return (
@@ -118,19 +119,22 @@ export function App() {
       onDragLeave={(e) => e.currentTarget === e.target && setDragOver(false)}
       onDrop={onDrop}
     >
-      {/* The tab bar and toolbar are the window's header (a landmark that screen readers can jump to). */}
+      {/* The tab bar is the window's header (a landmark that screen readers can jump to). */}
       <header className="app-head">
         <Boundary name="tab bar"><TabBar /></Boundary>
-        {tabs.length ? <Boundary name="toolbar"><Toolbar /></Boundary> : <div className="toolbar empty" aria-hidden />}
       </header>
-      <div className="main">
+      <div className={`main ${leftOpen && !focusMode ? "with-left" : ""} ${rightOpen && !focusMode && tabs.length > 0 ? "with-right" : ""}`}>
         {leftOpen && !focusMode && <Boundary name="sidebar"><Sidebar /></Boundary>}
         {/* On narrow screens the side panels float over the document; tapping beside them closes them. */}
         {(leftOpen || (rightOpen && tabs.length > 0)) && !focusMode && <div className="side-backdrop" aria-hidden onClick={() => setState({ leftOpen: false, rightOpen: false })} />}
-        <main className="doc-area">
-          {tabs.map((t) => <DocPane key={t.id} tab={t} active={t.id === activeId} />)}
-          {!tabs.length && <Boundary name="home screen"><Home /></Boundary>}
-        </main>
+        {/* The document's canvas: its tools and the document itself, raised above the window frame. */}
+        <div className="canvas">
+          {tabs.length ? <Boundary name="toolbar"><Toolbar /></Boundary> : <div className="toolbar empty" aria-hidden />}
+          <main className="doc-area">
+            {tabs.map((t) => <DocPane key={t.id} tab={t} active={t.id === activeId} />)}
+            {!tabs.length && <Boundary name="home screen"><Home /></Boundary>}
+          </main>
+        </div>
         {rightOpen && !focusMode && tabs.length > 0 && <Boundary name="side panel"><RightPanel /></Boundary>}
       </div>
       <Boundary name="status bar"><StatusBar /></Boundary>

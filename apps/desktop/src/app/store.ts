@@ -32,6 +32,9 @@ export interface Tab {
   /** An older Office file (.doc, .xls, .ppt) the editor reads but cannot write: its changes are
    *  saved as a new file in this modern format, and the original stays as it is. */
   saveAsModern?: "docx" | "xlsx" | "pptx";
+  /** A note made from another app's export (Google Keep, Evernote, Samsung Notes…) when it was
+   *  opened: the export's path. The export is never written; the note is saved as a new .md beside it. */
+  convertedFrom?: string;
 }
 
 export interface RecentItem {
@@ -85,7 +88,8 @@ export interface State {
   recent: RecentItem[];
   pinned: string[];
   settings: Settings;
-  palette: { open: boolean; query: string };
+  /** compareFrom: the palette is choosing the file to compare this tab with. */
+  palette: { open: boolean; query: string; compareFrom?: string };
   dialog: null | { kind: "export" | "settings" | "signature" | "about" | "newFile" };
   focusMode: boolean;
   toasts: Toast[];

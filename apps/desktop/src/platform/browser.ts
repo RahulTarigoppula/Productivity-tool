@@ -1,6 +1,6 @@
 /** In-memory platform used when the interface runs in a normal browser:
  *  for development and for automated end-to-end tests. Exposed on window.__fs for tests. */
-import type { Platform, FileMeta, DirEntry, SnapshotInfo, RecoveryInfo } from "./types";
+import type { Platform, FileMeta, DirEntry, SnapshotInfo, RecoveryInfo, SearchHit } from "./types";
 
 /** In the browser build the Office pack is available only when a test serves it and sets this. */
 const officeBase = () => (window as unknown as { __OFFICE_URL?: string }).__OFFICE_URL;
@@ -115,11 +115,22 @@ export function createBrowserPlatform(): Platform {
       let src = o.regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       if (o.wholeWord) src = `\\b(?:${src})\\b`;
       const re = new RegExp(src, flags);
-      const hits = [];
-      for (const [p, f] of files) {
-        if (!p.startsWith(prefix) || f.bytes.includes(0)) continue;
+      const max = o.maxHits ?? 2000;
+      const hits: SearchHit[] = [];
+      for (const [p, f] of [...files]) {
+        if (hits.length >= max) break;
+        if (!p.startsWith(prefix) || /\.pdf$/i.test(p)) continue;
+        // Word, Excel and PowerPoint files are searched by paragraph, cell and slide, as natively.
+        if (/\.(do[ct]|xl[st]|p[op][ts])[xm]$/i.test(p)) {
+          const [{ officeKind, officeUnits }, { matchUnits }] = await Promise.all([import("../lib/officeText"), import("../lib/docSearch")]);
+          const kind = officeKind(p);
+          const units = kind ? await officeUnits(f.bytes, kind).catch(() => []) : [];
+          hits.push(...matchUnits(p, units, re, max - hits.length));
+          continue;
+        }
+        if (f.bytes.includes(0)) continue;
         const lines = new TextDecoder().decode(f.bytes).split(/\r?\n/);
-        for (let i = 0; i < lines.length; i++) {
+        for (let i = 0; i < lines.length && hits.length < max; i++) {
           const m = re.exec(lines[i]);
           if (m) hits.push({ path: p, line: i + 1, col: m.index + 1, text: lines[i].slice(0, 240) });
         }

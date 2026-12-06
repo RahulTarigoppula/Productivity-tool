@@ -4,7 +4,7 @@ import { platform } from "../platform";
 import { getState, setState, activeTab, handles, toast } from "./store";
 import {
   newFile, newOfficeFile, pickAndOpen, openFolder, closeFolder, saveTab, closeTab, reopenClosed, switchTab,
-  switchToRecentTab, updateSettings, reopenAs, isTextual,
+  switchToRecentTab, updateSettings, reopenAs, isTextual, openBytes, newTodoList, newStickyNote, openPath,
 } from "./actions";
 import type { Command } from "./editor-api";
 
@@ -31,6 +31,12 @@ export function openPalette(query = "") {
   setState({ palette: { open: true, query } });
 }
 
+/** "Compare with…": the palette lists the files to compare a tab with (open tabs, recent files,
+ *  the folder's files, or any file on the computer). */
+export function openCompareWith(tabId: string) {
+  setState({ palette: { open: true, query: "", compareFrom: tabId } });
+}
+
 export function shellCommands(): Command[] {
   const tab = activeTab();
   const s = getState();
@@ -38,6 +44,8 @@ export function shellCommands(): Command[] {
   const shownDark = s.settings.theme === "dark" || (s.settings.theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   const cmds: Command[] = [
     { id: "file.newMarkdown", title: "New note", group: "File", shortcut: "Ctrl+N", run: () => void newFile("markdown") },
+    { id: "file.newTodo", title: "New to-do list", group: "File", run: () => void newTodoList() },
+    { id: "file.newSticky", title: "New sticky note", group: "File", run: () => void newStickyNote() },
     { id: "file.newText", title: "New text file", group: "File", run: () => void newFile("text") },
     { id: "file.newCsv", title: "New CSV table", group: "File", run: () => void newFile("csv") },
     // New Office files only where they can be edited (installer with the Office pack).
@@ -51,6 +59,7 @@ export function shellCommands(): Command[] {
     { id: "file.open", title: "Open file…", group: "File", shortcut: "Ctrl+O", run: () => void pickAndOpen() },
     ...(platform.folders ? [{ id: "file.openFolder", title: "Open folder…", group: "File", run: () => void openFolder() }] : []),
     { id: "file.reopenClosed", title: "Reopen closed tab", group: "File", shortcut: "Ctrl+Shift+T", run: () => void reopenClosed() },
+    { id: "file.compareFiles", title: "Compare two files…", group: "File", run: () => void import("./compare").then((m) => m.pickAndCompareFiles()) },
     { id: "view.toggleSidebar", title: "Show or hide the sidebar", group: "View", shortcut: "Ctrl+\\", run: () => setState((st) => ({ leftOpen: !st.leftOpen })) },
     { id: "view.files", title: "Show files", group: "View", run: () => setState({ leftOpen: true, leftView: "files" }) },
     { id: "view.outline", title: "Show outline", group: "View", run: () => setState({ leftOpen: true, leftView: "outline" }) },
@@ -63,6 +72,7 @@ export function shellCommands(): Command[] {
     { id: "app.shortcuts", title: "Keyboard shortcuts", group: "Help", run: () => openPalette("?") },
     { id: "app.about", title: "About Productivity", group: "Help", run: () => setState({ dialog: { kind: "about" } }) },
   ];
+  cmds.push({ id: "file.today", title: "Today's note", group: "File", shortcut: "Ctrl+Alt+D", run: () => void openTodaysNote() });
   if (s.workspace) cmds.push({ id: "file.closeFolder", title: "Close folder", group: "File", run: closeFolder });
   if (tab) {
     cmds.push(
@@ -92,7 +102,19 @@ export function shellCommands(): Command[] {
           { id: "file.copyPath", title: "Copy file path", group: "File", run: () => void navigator.clipboard.writeText(p).then(() => toast("Path copied"), () => toast("The path could not be copied.", "error")) },
         );
     }
-    if (tab.kind === "csv") cmds.push({ id: "file.openAsText", title: "Open as plain text", group: "File", run: () => void reopenAs(tab.id, "text") });
+    // An SVG picture is code too: its source can be edited and saved.
+    if (tab.kind === "image" && /\.svg$/i.test(tab.name)) cmds.push({ id: "file.openAsText", title: "Edit the SVG code", group: "File", run: () => void reopenAs(tab.id, "text") });
+    if (isTextual(tab.kind)) cmds.push({ id: "file.compareWith", title: "Compare with…", group: "File", run: () => openCompareWith(tab.id) });
+    if (tab.kind === "csv") {
+      cmds.push({ id: "file.openAsText", title: "Open as plain text", group: "File", run: () => void reopenAs(tab.id, "text") });
+      // Formulas, charts, pivot tables, conditional formatting: the full spreadsheet editor, on a copy.
+      cmds.push({ id: "csv.toWorkbook", title: "Open in the spreadsheet editor (formulas, charts, pivot tables)", group: "Table", run: () => void openAsWorkbook(tab.id) });
+    }
+    // A note made from another app's export: the export itself can still be looked at as it is.
+    if (tab.convertedFrom && !tab.path && !/\.sdocx$/i.test(tab.convertedFrom)) {
+      const from = tab.convertedFrom;
+      cmds.push({ id: "file.openOriginal", title: "Open the original export as plain text", group: "File", run: () => void openPath(from, { kind: "text" }) });
+    }
     if (tab.kind === "text" && /\.(csv|tsv)$/i.test(tab.name)) cmds.push({ id: "file.openAsTable", title: "Open as table", group: "File", run: () => void reopenAs(tab.id, "csv") });
     if (isTextual(tab.kind) && tab.kind !== "text") cmds.push({ id: "file.openAsPlain", title: "Open as plain text", group: "File", run: () => void reopenAs(tab.id, "text") });
   }
@@ -140,4 +162,53 @@ export function appMenu(): MenuItem[] {
     item("app.shortcuts"),
     item("app.about"),
   ];
+}
+
+/** A table as an Excel workbook in the full spreadsheet editor (formulas, charts, pivot tables).
+ *  The CSV stays as it is; the workbook is a new, unsaved file next to it. */
+async function openAsWorkbook(tabId: string) {
+  const tab = getState().tabs.find((t) => t.id === tabId);
+  const handle = handles.get(tabId);
+  if (!tab || !handle) return;
+  const pack = await platform.officePack().catch(() => ({ available: false }));
+  if (!pack.available) {
+    toast("The spreadsheet editor is part of the full version of the app. Export to Excel (Ctrl+E) to open the table in another program.", "error");
+    return;
+  }
+  const { getRegistry } = await import("./exporters");
+  const reg = getRegistry();
+  const route = reg.routes("csv").find((r) => r.to === "xlsx");
+  if (!route) return;
+  try {
+    const out = await reg.run(route, { bytes: await handle.serialize(), name: tab.name, hints: handle.exportHints?.() });
+    const name = tab.name.replace(/\.[^.]+$/, "") + ".xlsx";
+    openBytes(name, out.files[0].bytes, { kind: "xlsx", notice: { text: `A workbook made from ${tab.name}: formulas, charts and pivot tables work here. Save it to keep it; ${tab.name} stays as it is.`, tone: "info" } });
+  } catch (e) {
+    toast(`Could not make a workbook: ${e instanceof Error ? e.message : String(e)}`, "error");
+  }
+}
+
+/** Today's note: in an open folder, Daily/2026-12-06.md (made on first use, then reopened all day);
+ *  without a folder, a new note named by the date. A short template: the day, tasks and notes. */
+export async function openTodaysNote() {
+  const d = new Date();
+  const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const title = d.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  const template = `# ${title}\n\n## Tasks\n\n- [ ] \n\n## Notes\n\n`;
+  const ws = getState().workspace;
+  if (!ws || !platform.folders) {
+    const { openBytes: open } = await import("./actions");
+    open(`${iso}.md`, new TextEncoder().encode(template), { kind: "markdown" });
+    return;
+  }
+  const { join } = await import("../lib/paths");
+  const dir = join(ws, "Daily");
+  const path = join(dir, `${iso}.md`);
+  const meta = await platform.stat(path).catch(() => null);
+  if (!meta?.exists) {
+    await platform.createFolder(dir).catch(() => false);
+    await platform.writeFile(path, new TextEncoder().encode(template));
+  }
+  const { openPath } = await import("./actions");
+  await openPath(path);
 }

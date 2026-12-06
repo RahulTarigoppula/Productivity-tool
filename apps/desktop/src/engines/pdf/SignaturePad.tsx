@@ -73,7 +73,7 @@ export function SignaturePad({ onDone, onCancel }: { onDone: (png: Uint8Array) =
 
   return (
     <div className="overlay" ref={overlayRef} onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
-      <div className="dialog" style={{ width: "min(620px, calc(100vw - 32px))" }} role="dialog" aria-label="Signature">
+      <div className="app-dialog" style={{ width: "min(620px, calc(100vw - 32px))" }} role="dialog" aria-label="Signature">
         <h3>Your signature</h3>
         <p>This places a picture of your signature on the page — not a certificate-based digital signature.</p>
         <div className="side-head" style={{ padding: "0 0 10px" }}>

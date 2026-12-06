@@ -105,7 +105,9 @@ function Banner({ tab }: { tab: Tab }) {
 }
 
 function EngineMount({ tab }: { tab: Tab }) {
-  const Engine = engineFor(tab.kind);
+  // Chosen once per kind: the editor list hands back the loaded component once its code arrives,
+  // and switching from the lazy one to it mid-way would remount the editor (losing a keystroke).
+  const Engine = useMemo(() => engineFor(tab.kind), [tab.kind]);
   const host = useMemo<EngineHost>(
     () => ({
       tabId: tab.id,

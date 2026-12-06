@@ -21,6 +21,11 @@ export interface SearchHit {
   line: number;
   col: number;
   text: string;
+  /** Where a hit inside a document is: "Page 3" (PDF), "Paragraph 2" (Word), "Budget!B4"
+   *  (Excel), "Slide 1" (PowerPoint). Absent for text files, whose hits are by line. */
+  loc?: string;
+  /** For a PDF hit, the page to open at. */
+  page?: number;
 }
 
 export interface SearchOptions {
@@ -28,6 +33,8 @@ export interface SearchOptions {
   regex: boolean;
   wholeWord: boolean;
   maxHits?: number;
+  /** Names the search so that cancelSearch can stop it. */
+  searchId?: number;
 }
 
 export interface SnapshotInfo {
@@ -54,6 +61,8 @@ export interface OfficePackInfo {
   available: boolean;
   version?: string | null;
   bytes?: number | null;
+  /** Folder the pack is installed in (desktop app only). */
+  location?: string | null;
 }
 
 export interface Platform {
@@ -75,6 +84,8 @@ export interface Platform {
   listDir(path: string): Promise<DirEntry[]>;
   findFiles(root: string, max?: number): Promise<string[]>;
   searchFolder(root: string, query: string, opts: SearchOptions): Promise<SearchHit[]>;
+  /** Stops a search started with this `searchId` that is still running (where the platform can). */
+  cancelSearch?(searchId: number): Promise<void>;
   watch(path: string): Promise<void>;
   unwatch(path: string): Promise<void>;
   onFileChanged(cb: (path: string) => void): () => void;

@@ -209,19 +209,21 @@ function activeLines(state: EditorState, focused: boolean): Set<number> {
   return lines;
 }
 
-function build(view: EditorView, resolver: ImageResolver): DecorationSet {
+function build(view: EditorView, resolver: ImageResolver, touched = true): DecorationSet {
   // Pathological documents (thousands of nesting levels) can exhaust the stack; fall back to
   // plain source for them rather than failing.
   try {
-    return buildUnsafe(view, resolver);
+    return buildUnsafe(view, resolver, touched);
   } catch {
     return Decoration.none;
   }
 }
 
-function buildUnsafe(view: EditorView, resolver: ImageResolver): DecorationSet {
+function buildUnsafe(view: EditorView, resolver: ImageResolver, touched: boolean): DecorationSet {
   const { state } = view;
-  const active = activeLines(state, view.hasFocus);
+  // Markdown marks show on the cursor's line only once the person has moved it or typed: a note
+  // that has just opened (cursor at its start) shows its first heading formatted, not as "# …".
+  const active = activeLines(state, view.hasFocus && touched);
   const decos: Range<Decoration>[] = [];
   const isActive = (pos: number) => active.has(state.doc.lineAt(pos).number);
   for (const { from, to } of view.visibleRanges) {
@@ -247,6 +249,11 @@ function buildUnsafe(view: EditorView, resolver: ImageResolver): DecorationSet {
           const parent = node.node.parent?.name;
           if (parent === "FencedCode") return;
           if (!isActive(node.from)) decos.push(hide.range(node.from, node.to));
+          return;
+        }
+        // "\<" or "\*": the backslash only keeps the character literal; show the character alone.
+        if (name === "Escape") {
+          if (!isActive(node.from)) decos.push(hide.range(node.from, node.from + 1));
           return;
         }
         if (name === "InlineCode") {
@@ -314,7 +321,9 @@ function buildUnsafe(view: EditorView, resolver: ImageResolver): DecorationSet {
           for (let pos = node.from; pos <= node.to; ) {
             const line = state.doc.lineAt(pos);
             const edge = name === "FencedCode" && (line.number === firstLine.number || line.number === lastLine.number);
-            decos.push(Decoration.line({ class: `cm-md-codeblock${line.number === firstLine.number ? " cm-md-codeblock-first" : ""}${line.number === lastLine.number ? " cm-md-codeblock-last" : ""}` }).range(line.from));
+            // The closing ``` line, hidden, is drawn short so the block has the same room above and below.
+            const hiddenClose = edge && line.number === lastLine.number && lastLine.number !== firstLine.number && !isActive(line.from) && /^\s*(`{3,}|~{3,})\s*$/.test(line.text);
+            decos.push(Decoration.line({ class: `cm-md-codeblock${line.number === firstLine.number ? " cm-md-codeblock-first" : ""}${line.number === lastLine.number ? " cm-md-codeblock-last" : ""}${hiddenClose ? " cm-md-fence-hidden" : ""}` }).range(line.from));
             // The ``` lines read as the block's top and bottom edge while the cursor is elsewhere.
             if (edge && !isActive(line.from) && /^\s*(`{3,}|~{3,})/.test(line.text)) {
               const lang = line.number === firstLine.number && lastLine.number !== firstLine.number ? line.text.replace(/^\s*(`{3,}|~{3,})/, "").trim().split(/\s+/)[0] : "";
@@ -338,12 +347,14 @@ function livePreviewPlugin(resolver: ImageResolver) {
   return ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
+      touched = false;
       constructor(view: EditorView) {
-        this.decorations = build(view, resolver);
+        this.decorations = build(view, resolver, false);
       }
       update(u: ViewUpdate) {
+        if (!this.touched && u.transactions.some((t) => ["select", "input", "delete", "move", "undo", "redo"].some((e) => t.isUserEvent(e)))) this.touched = true;
         if (u.docChanged || u.viewportChanged || u.selectionSet || u.focusChanged || syntaxTree(u.startState) !== syntaxTree(u.state)) {
-          this.decorations = build(u.view, resolver);
+          this.decorations = build(u.view, resolver, this.touched);
         }
       }
     },
@@ -352,25 +363,26 @@ function livePreviewPlugin(resolver: ImageResolver) {
 }
 
 export const livePreviewTheme = EditorView.baseTheme({
-  ".cm-md-h1": { paddingTop: "0.5em" },
+  ".cm-md-h1": { paddingTop: "0.55em", paddingBottom: "0.1em" },
   ".cm-md-h2": { paddingTop: "0.4em" },
   ".cm-md-h3": { paddingTop: "0.3em" },
-  ".cm-md-code": { backgroundColor: "var(--surface-2)", borderRadius: "4px", padding: "1px 3px" },
-  ".cm-md-link": { color: "var(--syn-link)", textDecoration: "underline", textDecorationColor: "var(--accent-soft)", textUnderlineOffset: "3px", cursor: "pointer" },
-  ".cm-md-task": { margin: "0 6px 0 0", verticalAlign: "middle", width: "15px", height: "15px", accentColor: "var(--accent)", cursor: "pointer" },
+  ".cm-md-code": { backgroundColor: "color-mix(in srgb, var(--accent) 7%, var(--surface-2))", borderRadius: "5px", padding: "1px 5px", boxShadow: "inset 0 0 0 1px var(--border)" },
+  ".cm-md-link": { color: "var(--syn-link)", textDecoration: "underline", textDecorationColor: "color-mix(in srgb, var(--syn-link) 40%, transparent)", textDecorationThickness: "1.5px", textUnderlineOffset: "3px", cursor: "pointer" },
+  ".cm-md-task": { margin: "0 8px 0 0", verticalAlign: "middle", width: "16px", height: "16px", accentColor: "var(--accent)", cursor: "pointer" },
   ".cm-md-done": { color: "var(--text-3)", textDecoration: "line-through" },
-  ".cm-md-bullet": { color: "var(--text-3)", fontWeight: "700", padding: "0 2px" },
+  ".cm-md-bullet": { color: "var(--accent)", fontWeight: "800", padding: "0 3px" },
   ".cm-md-hr": { display: "inline-block", width: "100%", height: "1px", verticalAlign: "middle", backgroundColor: "var(--border-strong)" },
-  ".cm-md-quote": { borderLeft: "3px solid var(--border-strong)", paddingLeft: "14px !important", color: "var(--text-2)" },
-  ".cm-md-codeblock": { backgroundColor: "var(--surface-2)", fontFamily: "var(--font-mono)", fontSize: "0.92em", padding: "0 12px !important" },
-  ".cm-md-codeblock-first": { borderTopLeftRadius: "8px", borderTopRightRadius: "8px", paddingTop: "4px !important" },
-  ".cm-md-codeblock-last": { borderBottomLeftRadius: "8px", borderBottomRightRadius: "8px", paddingBottom: "4px !important" },
+  ".cm-md-quote": { borderLeft: "3px solid color-mix(in srgb, var(--accent) 55%, var(--border-strong))", paddingLeft: "16px !important", color: "var(--text-2)", backgroundColor: "color-mix(in srgb, var(--accent) 4%, transparent)" },
+  ".cm-md-codeblock": { backgroundColor: "var(--surface-2)", fontFamily: "var(--font-mono)", fontSize: "0.9em", padding: "0 16px !important", boxShadow: "inset 1px 0 0 var(--border), inset -1px 0 0 var(--border)" },
+  ".cm-md-codeblock-first": { borderTopLeftRadius: "10px", borderTopRightRadius: "10px", paddingTop: "6px !important", boxShadow: "inset 1px 1px 0 var(--border), inset -1px 0 0 var(--border)" },
+  ".cm-md-codeblock-last": { borderBottomLeftRadius: "10px", borderBottomRightRadius: "10px", paddingBottom: "6px !important", boxShadow: "inset 1px -1px 0 var(--border), inset -1px 0 0 var(--border)" },
+  ".cm-md-codeblock-last.cm-md-fence-hidden": { fontSize: "0", lineHeight: "10px" },
   ".cm-md-fence": { display: "inline-block", fontFamily: "var(--font-ui)", fontSize: "11px", color: "var(--text-3)", letterSpacing: "0.03em", textTransform: "lowercase" },
   ".cm-md-table": { margin: "6px 0", overflowX: "auto", cursor: "text" },
   ".cm-md-table table": { borderCollapse: "collapse", fontSize: "0.95em", minWidth: "40%" },
-  ".cm-md-table th, .cm-md-table td": { border: "1px solid var(--border)", padding: "5px 12px" },
+  ".cm-md-table th, .cm-md-table td": { border: "1px solid var(--border)", padding: "6px 14px" },
   ".cm-md-table th": { backgroundColor: "var(--surface-2)", fontWeight: "600" },
   ".cm-md-table tr:nth-child(even) td": { backgroundColor: "color-mix(in srgb, var(--surface-2) 55%, transparent)" },
   ".cm-md-table code": { fontFamily: "var(--font-mono)", fontSize: "0.92em", backgroundColor: "var(--surface-2)", borderRadius: "4px", padding: "1px 4px" },
-  ".cm-md-image img": { maxWidth: "100%", maxHeight: "420px", borderRadius: "6px", display: "block", margin: "6px 0" },
+  ".cm-md-image img": { maxWidth: "100%", maxHeight: "420px", borderRadius: "10px", display: "block", margin: "8px 0", boxShadow: "var(--shadow-2)" },
 });

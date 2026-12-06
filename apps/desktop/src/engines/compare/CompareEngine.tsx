@@ -1,0 +1,378 @@
+/** The Compare view: two texts side by side (CodeMirror's merge view) with changed lines and words
+ *  marked, one scroll for both, next and previous change, and editing of either side that can be
+ *  saved back to its file. What each side shows comes from app/compare.ts. */
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { EditorState, Compartment, type Extension, type Text } from "@codemirror/state";
+import { EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightSpecialChars, drawSelection } from "@codemirror/view";
+import { defaultKeymap, history, historyKeymap, indentWithTab, undo, redo } from "@codemirror/commands";
+import { syntaxHighlighting } from "@codemirror/language";
+import { search, searchKeymap, openSearchPanel, highlightSelectionMatches } from "@codemirror/search";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { MergeView } from "@codemirror/merge";
+import { ArrowDown, ArrowUp, FoldVertical, WrapText, Lock } from "lucide-react";
+import type { EngineHost, Command, ToolbarItem } from "../../app/editor-api";
+import { compareSpec, registerCompareControl, type SideName, type CompareSide } from "../../app/compare";
+import { useStore, getState } from "../../app/store";
+import { ask } from "../../app/dialogs";
+import { openPalette } from "../../app/commands";
+import { decodeText, encodeText, canEncode, describeFormat, type TextFormat } from "../../lib/textcodec";
+import { summarize, countText, breakdownText, chunkAt, nextChunk, unifiedDiff, type DiffSummary } from "../../lib/diff";
+import { baseTheme, highlight } from "../text/theme";
+import { detectLanguage, loadLanguage } from "../text/language";
+import { KindIcon } from "../../shell/icons";
+import { compareTheme } from "./theme";
+
+/** Above this, neither side gets syntax colours (keeps typing and scrolling smooth). */
+const NO_SYNTAX = 1_000_000;
+const SIDES: SideName[] = ["left", "right"];
+const PHRASES = {
+  Find: "Find",
+  Replace: "Replace with",
+  next: "Next",
+  previous: "Previous",
+  all: "Select all",
+  "match case": "Match case",
+  "by word": "Whole words",
+  regexp: "Pattern",
+  replace: "Replace",
+  "replace all": "Replace all",
+  close: "Close",
+  "$ unchanged lines": "$ unchanged lines (click to show)",
+};
+
+function Head({ side, which, dirty }: { side: CompareSide; which: SideName; dirty: boolean }) {
+  return (
+    <div className={`compare-head ${which}`}>
+      <KindIcon kind={side.kind} name={side.label} />
+      <span className="name" title={side.path ?? side.label}>
+        <span className="sr-only">{which === "left" ? "Left: " : "Right: "}</span>
+        {side.label}
+      </span>
+      {dirty && (
+        <span className="dirty-dot" title="Unsaved changes">
+          <span className="sr-only">, unsaved changes</span>
+        </span>
+      )}
+      <span className="detail" title={side.detail}>{side.detail}</span>
+      {side.readonlyReason && (
+        <span className="ro" title={side.readonlyReason}>
+          <Lock aria-hidden /> Read-only<span className="sr-only">: {side.readonlyReason}</span>
+        </span>
+      )}
+    </div>
+  );
+}
+
+export default function CompareEngine({ host }: { host: EngineHost }) {
+  const spec = compareSpec(host.tabId);
+  const ref = useRef<HTMLDivElement>(null);
+  const viewsRef = useRef<{ a: EditorView; b: EditorView } | null>(null);
+  const font = useRef(new Compartment());
+  const zoomRef = useRef(0);
+  const fontSize = useStore((s) => s.settings.fontSize);
+  const [headHost, setHeadHost] = useState<HTMLElement | null>(null);
+  const [dirty, setDirty] = useState({ left: false, right: false });
+  const [same, setSame] = useState<string | null>(null);
+  const hasRevert = !!spec && (!spec.left.readonlyReason || !spec.right.readonlyReason);
+
+  useEffect(() => {
+    if (!spec || !ref.current) return;
+    const decoded = { left: decodeText(spec.left.bytes), right: decodeText(spec.right.bytes) };
+    const format: Record<SideName, TextFormat> = { left: decoded.left.format, right: decoded.right.format };
+    const readOnly = { left: !!spec.left.readonlyReason, right: !!spec.right.readonlyReason };
+    const big = Math.max(decoded.left.text.length, decoded.right.text.length) > NO_SYNTAX;
+    const wrap = new Compartment();
+    const lang = new Compartment();
+    let wrapOn = true;
+    let collapsed = false;
+    /** The side the keyboard was last on: navigation, find and undo work there. */
+    let focused: SideName = readOnly.right && !readOnly.left ? "left" : "right";
+    const dirtyNow = { left: false, right: false };
+    const baseline = {} as Record<SideName, Text>;
+    const lastSerialized: Partial<Record<SideName, Text>> = {};
+    let statusTimer = 0;
+    const scheduleStatus = () => {
+      clearTimeout(statusTimer);
+      statusTimer = window.setTimeout(updateStatus, 60);
+    };
+    const checkDirty = (side: SideName, doc: Text) => {
+      const d = !doc.eq(baseline[side]);
+      if (d === dirtyNow[side]) return;
+      dirtyNow[side] = d;
+      setDirty({ ...dirtyNow });
+      host.setDirty(dirtyNow.left || dirtyNow.right);
+    };
+
+    const editor = (side: SideName): Extension[] => [
+      lineNumbers(),
+      highlightActiveLineGutter(),
+      highlightSpecialChars(),
+      history(),
+      drawSelection(),
+      big ? [] : highlightSelectionMatches(),
+      syntaxHighlighting(highlight),
+      search({ top: true }),
+      EditorState.phrases.of(PHRASES),
+      EditorState.readOnly.of(readOnly[side]),
+      EditorView.contentAttributes.of({
+        "aria-label": `${side === "left" ? "Left" : "Right"}: ${spec[side].label}${readOnly[side] ? ", read-only" : ""}`,
+        ...(readOnly[side] ? { "aria-readonly": "true" } : {}),
+      }),
+      // A read-only side leaves Tab to move on; an editable one indents, as the editor does.
+      keymap.of([...defaultKeymap, ...searchKeymap, ...historyKeymap, ...(readOnly[side] ? [] : [indentWithTab])]),
+      baseTheme,
+      compareTheme,
+      font.current.of(EditorView.theme({ ".cm-scroller": { fontSize: `${getState().settings.fontSize}px` } })),
+      wrap.of(EditorView.lineWrapping),
+      lang.of([]),
+      EditorView.updateListener.of((u) => {
+        if (u.focusChanged && u.view.hasFocus) focused = side;
+        if (u.docChanged) {
+          checkDirty(side, u.state.doc);
+          // Unsaved edits are kept for recovery, as in any document.
+          if (dirtyNow.left || dirtyNow.right) host.changed();
+        }
+        if (u.docChanged || u.selectionSet || u.focusChanged) scheduleStatus();
+      }),
+    ];
+
+    const revertLabel = readOnly.right ? "Copy this change to the left side" : "Copy this change to the right side";
+    const mv = new MergeView({
+      a: { doc: decoded.left.text, extensions: editor("left") },
+      b: { doc: decoded.right.text, extensions: editor("right") },
+      parent: ref.current,
+      gutter: true,
+      highlightChanges: true,
+      revertControls: hasRevert ? (readOnly.right ? "b-to-a" : "a-to-b") : undefined,
+      renderRevertControl: () => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "compare-revert";
+        b.title = revertLabel;
+        b.setAttribute("aria-label", revertLabel);
+        b.textContent = readOnly.right ? "←" : "→";
+        return b;
+      },
+      // No scan limit: with one, changes spread over a long file come out as one block from the
+      // first change to the last. A time limit keeps very different texts from taking long instead.
+      diffConfig: { timeout: 2000 },
+    });
+    // While typing, only the changed stretch is compared again; it must never hold up a key press.
+    mv.reconfigure({ diffConfig: { timeout: 250 } });
+    viewsRef.current = { a: mv.a, b: mv.b };
+    baseline.left = mv.a.state.doc;
+    baseline.right = mv.b.state.doc;
+    const view = (side: SideName) => (side === "left" ? mv.a : mv.b);
+
+    // The two names sit at the top of the shared scroll, so they line up with their sides.
+    const head = document.createElement("div");
+    head.className = "compare-heads";
+    mv.dom.prepend(head);
+    setHeadHost(head);
+
+    // Colours for code and notes, by the right side's name (both sides are usually the same kind).
+    if (!big) {
+      const kind = spec.right.kind === "markdown" || spec.left.kind === "markdown" ? "markdown" : spec.right.kind;
+      if (kind === "markdown") {
+        const md = markdown({ base: markdownLanguage });
+        for (const v of [mv.a, mv.b]) v.dispatch({ effects: lang.reconfigure(md) });
+      } else if (kind === "text") {
+        const desc = detectLanguage(spec.right.label, decoded.right.text.slice(0, 200).split("\n")[0] ?? "");
+        void loadLanguage(desc).then((l) => {
+          if (l && viewsRef.current?.a === mv.a) for (const v of [mv.a, mv.b]) v.dispatch({ effects: lang.reconfigure(l) });
+        });
+      }
+    }
+
+    let lastSummary: DiffSummary | null = null;
+    function updateStatus() {
+      const chunks = mv.chunks;
+      const sum = summarize(chunks);
+      const v = view(focused);
+      const head = v.state.selection.main.head;
+      const at = chunkAt(chunks, focused === "left" ? "a" : "b", head);
+      const line = v.state.doc.lineAt(head);
+      // One spoken item: the number of changes, or which change the cursor is on.
+      const where = at >= 0 ? `Change ${at + 1} of ${sum.total}` : countText(sum);
+      host.setStatus([
+        { id: "changes", text: where, title: breakdownText(sum) || "The two texts are the same", live: true },
+        ...(sum.total ? [{ id: "kinds", text: breakdownText(sum) }] : []),
+        { id: "pos", text: `${focused === "left" ? "Left" : "Right"}: line ${line.number}, column ${head - line.from + 1}`, onClick: () => openPalette(":") },
+      ]);
+      if (!lastSummary || lastSummary.total !== sum.total) {
+        lastSummary = sum;
+        if (sum.total) setSame(null);
+        else {
+          const fa = describeFormat(format.left), fb = describeFormat(format.right);
+          const differ = [fa.encoding !== fb.encoding ? "text format" : "", fa.eol !== fb.eol ? "line endings" : ""].filter(Boolean).join(" and ");
+          setSame(differ ? `The texts are the same. The files differ only in their ${differ} (${fa.encoding}, ${fa.eol} and ${fb.encoding}, ${fb.eol}).` : "The two texts are the same.");
+        }
+      }
+    }
+
+    /** Moves to the next or previous change on the side the keyboard is on, and shows it in the middle. */
+    function go(dir: 1 | -1) {
+      const side = focused === "left" ? "a" : "b";
+      const v = view(focused);
+      const r = nextChunk(mv.chunks, side, v.state.selection.main.head, dir);
+      if (!r) {
+        v.focus();
+        updateStatus();
+        return;
+      }
+      const c = mv.chunks[r.index];
+      const pos = Math.min(side === "a" ? c.fromA : c.fromB, v.state.doc.length);
+      const other = focused === "left" ? mv.b : mv.a;
+      const otherPos = Math.min(side === "a" ? c.fromB : c.fromA, other.state.doc.length);
+      other.dispatch({ selection: { anchor: otherPos } });
+      v.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: "center" }), userEvent: "select.byChunk" });
+      v.focus();
+      // Said at once (not after the usual pause): "Change 1 of 3" also tells when it went round.
+      clearTimeout(statusTimer);
+      updateStatus();
+    }
+
+    function toggleCollapse() {
+      collapsed = !collapsed;
+      mv.reconfigure({ collapseUnchanged: collapsed ? { margin: 3, minSize: 6 } : undefined });
+      setToolbar();
+    }
+    function toggleWrap() {
+      wrapOn = !wrapOn;
+      for (const v of [mv.a, mv.b]) v.dispatch({ effects: wrap.reconfigure(wrapOn ? EditorView.lineWrapping : []) });
+      setToolbar();
+    }
+    function setToolbar() {
+      const t = (id: string, label: string, icon: React.ReactNode, run: () => void, group: string, extra: Partial<ToolbarItem> = {}): ToolbarItem => ({ id, label, icon, run, group, ...extra });
+      host.setToolbar([
+        t("prev", "Previous change", <ArrowUp />, () => go(-1), "nav", { shortcut: "Shift+F7", text: "Previous" }),
+        t("next", "Next change", <ArrowDown />, () => go(1), "nav", { shortcut: "F7", text: "Next" }),
+        t("collapse", "Hide unchanged lines", <FoldVertical />, toggleCollapse, "view", { active: collapsed }),
+        t("wrap", "Wrap long lines", <WrapText />, toggleWrap, "view", { active: wrapOn }),
+      ]);
+    }
+    setToolbar();
+
+    const commands: Command[] = [
+      { id: "compare.next", title: "Next change", group: "Compare", shortcut: "F7", run: () => go(1) },
+      { id: "compare.prev", title: "Previous change", group: "Compare", shortcut: "Shift+F7", run: () => go(-1) },
+      { id: "compare.collapse", title: "Hide or show unchanged lines", group: "Compare", run: toggleCollapse },
+      { id: "compare.wrap", title: "Wrap long lines", group: "View", run: toggleWrap },
+      { id: "compare.undo", title: "Undo", group: "Edit", shortcut: "Ctrl+Z", run: () => (undo(view(focused)), view(focused).focus()) },
+      { id: "compare.redo", title: "Redo", group: "Edit", shortcut: "Ctrl+Y", run: () => (redo(view(focused)), view(focused).focus()) },
+      { id: "compare.find", title: "Find", group: "Edit", shortcut: "Ctrl+F", run: () => openSearchPanel(view(focused)) },
+    ];
+
+    const sideName = (s: CompareSide) => (s.note ? `${s.label} (${s.note})` : s.path ?? s.label);
+    host.register({
+      // Export and copies use the right side, the one being worked on.
+      async serialize() {
+        const text = mv.b.state.doc.toString();
+        return encodeText(text, canEncode(text, format.right.encoding) ? format.right : { ...format.right, encoding: "utf-8", bom: false });
+      },
+      focus: () => view(focused).focus(),
+      find: () => openSearchPanel(view(focused)),
+      undo: () => (undo(view(focused)), view(focused).focus()),
+      redo: () => (redo(view(focused)), view(focused).focus()),
+      zoom: (d) => {
+        zoomRef.current = d === 0 ? 0 : Math.max(-6, Math.min(16, zoomRef.current + d * 2));
+        const theme = EditorView.theme({ ".cm-scroller": { fontSize: `${getState().settings.fontSize + zoomRef.current}px` } });
+        for (const v of [mv.a, mv.b]) v.dispatch({ effects: font.current.reconfigure(theme) });
+      },
+      goTo: (loc) => {
+        const v = view(focused);
+        const n = Math.max(1, Math.min(v.state.doc.lines, parseInt(loc, 10) || 1));
+        const line = v.state.doc.line(n);
+        v.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: "center" }) });
+        v.focus();
+      },
+      getText: () => mv.b.state.doc.toString(),
+      commands: () => commands,
+      exportFormats: () => [{ ext: "diff", label: "Differences (.diff)" }],
+      convert: async () => new TextEncoder().encode(unifiedDiff(mv.a.state.doc.toString(), mv.b.state.doc.toString(), mv.chunks, sideName(spec.left), sideName(spec.right))),
+    });
+
+    const unregister = registerCompareControl(host.tabId, {
+      dirtySides: () => SIDES.filter((s) => dirtyNow[s]),
+      async serializeSide(side) {
+        const doc = view(side).state.doc;
+        const text = doc.toString();
+        let f = format[side];
+        if (!canEncode(text, f.encoding)) {
+          const choice = await ask(
+            `Some characters can't be saved as ${describeFormat(f).encoding}`,
+            `${spec[side].label} uses an older text format that cannot hold some of the characters in it now. Saving as UTF-8 keeps them, but programs that expect the old format may show accented letters differently.`,
+            ["Save as UTF-8", "Cancel"],
+          );
+          if (choice !== "Save as UTF-8") throw new Error("Save cancelled.");
+          f = format[side] = { ...f, encoding: "utf-8", bom: false };
+        }
+        lastSerialized[side] = doc;
+        return encodeText(text, f);
+      },
+      copySide(side) {
+        const text = view(side).state.doc.toString();
+        return encodeText(text, canEncode(text, format[side].encoding) ? format[side] : { ...format[side], encoding: "utf-8", bom: false });
+      },
+      markSideSaved(side) {
+        const doc = lastSerialized[side];
+        if (!doc) return;
+        lastSerialized[side] = undefined;
+        baseline[side] = doc;
+        format[side] = { ...format[side], mixedEol: false };
+        checkDirty(side, view(side).state.doc);
+      },
+    });
+
+    updateStatus();
+    // The keyboard starts on the side that can be edited, at the first change.
+    if (mv.chunks.length) {
+      const c = mv.chunks[0];
+      const v = view(focused);
+      v.dispatch({ selection: { anchor: Math.min(focused === "left" ? c.fromA : c.fromB, v.state.doc.length) } });
+      requestAnimationFrame(() => v.dispatch({ effects: EditorView.scrollIntoView(v.state.selection.main.head, { y: "center" }) }));
+      updateStatus();
+    }
+
+    return () => {
+      clearTimeout(statusTimer);
+      unregister();
+      viewsRef.current = null;
+      setHeadHost(null);
+      mv.destroy();
+    };
+    // One merge view per mount; the font size is applied below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const v = viewsRef.current;
+    if (!v) return;
+    const theme = EditorView.theme({ ".cm-scroller": { fontSize: `${fontSize + zoomRef.current}px` } });
+    for (const x of [v.a, v.b]) x.dispatch({ effects: font.current.reconfigure(theme) });
+  }, [fontSize]);
+
+  if (!spec) {
+    return (
+      <div className="center-note">
+        <h3>This comparison is no longer available</h3>
+        <div>Close this tab and compare the files again.</div>
+      </div>
+    );
+  }
+  return (
+    <div className={`compare-view ${hasRevert ? "with-revert" : ""}`} ref={ref}>
+      {headHost &&
+        createPortal(
+          <>
+            <Head side={spec.left} which="left" dirty={dirty.left} />
+            {hasRevert && <span className="compare-gap" aria-hidden />}
+            <Head side={spec.right} which="right" dirty={dirty.right} />
+            {same && <div className="compare-same" role="note">{same}</div>}
+          </>,
+          headHost,
+        )}
+    </div>
+  );
+}

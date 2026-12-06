@@ -1,9 +1,13 @@
 import { describe, it, expect } from "vitest";
-import { parseCsv, type CsvRow } from "./csv";
+import { parseCsv } from "./csv";
+
+interface PlainRow { cells: string[]; quoted: boolean[]; raw: string | null; term: string }
+/** Rows as plain values (values are read from the text on access), to compare with the reference. */
+const plain = (text: string, d: string): PlainRow[] => parseCsv(text, d).map((r) => ({ cells: r.cells, quoted: r.quoted, raw: r.raw, term: r.term }));
 
 /** The earlier character-by-character parser, kept as the reference the faster one must match. */
-function reference(text: string, delimiter: string): CsvRow[] {
-  const rows: CsvRow[] = [];
+function reference(text: string, delimiter: string): PlainRow[] {
+  const rows: PlainRow[] = [];
   let cells: string[] = [], quoted: boolean[] = [];
   let field = "", fieldQuoted = false, inQ = false, rowStart = 0, atFieldStart = true;
   const n = text.length;
@@ -27,7 +31,7 @@ function reference(text: string, delimiter: string): CsvRow[] {
 describe("CSV parsing", () => {
   it("matches the reference parser on tricky inputs", () => {
     const cases = ["", "a", "a,b", "a,b\n", "a,b\r\n1,2", "a,b,\n,\n", '"a,b",c\n"x""y",z', '"multi\nline",2\r\n3,4\r', '"open', 'ab"c,d', '"a"b,c', "\n\n", "\r", "a;b|c\td", '"",""\n', ',,,\r\n'];
-    for (const t of cases) for (const d of [",", ";", "\t"]) expect(parseCsv(t, d), JSON.stringify(t)).toEqual(reference(t, d));
+    for (const t of cases) for (const d of [",", ";", "\t"]) expect(plain(t, d), JSON.stringify(t)).toEqual(reference(t, d));
   });
 
   it("matches the reference parser on random text", () => {
@@ -38,7 +42,13 @@ describe("CSV parsing", () => {
       let t = "";
       const len = Math.floor(rand() * 40);
       for (let k = 0; k < len; k++) t += alphabet[Math.floor(rand() * alphabet.length)];
-      expect(parseCsv(t, ","), JSON.stringify(t)).toEqual(reference(t, ","));
+      expect(plain(t, ","), JSON.stringify(t)).toEqual(reference(t, ","));
+      // The count and single values read without the rest agree with the full read.
+      for (const r of parseCsv(t, ",")) {
+        const cells = r.cells;
+        expect(r.count, JSON.stringify(t)).toBe(cells.length);
+        for (let c = -1; c <= cells.length; c++) expect(r.cell(c), JSON.stringify(t)).toBe(cells[c] ?? "");
+      }
     }
   });
 

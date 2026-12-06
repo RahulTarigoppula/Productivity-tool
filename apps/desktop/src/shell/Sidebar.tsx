@@ -1,3 +1,4 @@
+import { riskyRegex } from "../lib/riskyRegex";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, ChevronDown, Folder, FolderOpen, RefreshCw, X, FolderSearch, ListTree, Files, CaseSensitive, Regex, WholeWord } from "lucide-react";
 import { useStore, setState, handles, type LeftView } from "../app/store";
@@ -5,6 +6,8 @@ import { openPath, openFolder, closeFolder } from "../app/actions";
 import { platform, type DirEntry, type SearchHit } from "../platform";
 import { basename, samePath } from "../lib/paths";
 import { kindFromName } from "../lib/formats";
+import { hitPlace, hitTarget } from "../lib/docSearch";
+import { searchFolder } from "../app/folderSearch";
 import { KindIcon } from "./icons";
 import { invalidateWorkspaceFiles } from "./Palette";
 
@@ -225,7 +228,7 @@ function OutlineView() {
   const tab = useStore((s) => s.tabs.find((t) => t.id === s.activeId));
   const outline = useStore((s) => (s.activeId ? s.outline[s.activeId] : undefined)) ?? [];
   if (!tab) return <div className="empty-note">Open a file to see its outline.</div>;
-  if (!outline.length) return <div className="empty-note">No headings in this file yet.</div>;
+  if (!outline.length) return <div className="empty-note">No headings in this file yet. Headings you add (# Title, or type / and choose Heading) appear here, to jump between sections.</div>;
   return (
     <div>
       {outline.map((o, i) => (
@@ -235,6 +238,34 @@ function OutlineView() {
       ))}
     </div>
   );
+}
+
+/** The hit's text with what was searched for marked. A pattern that cannot be read (or text that is
+ *  too long to bother) is shown plain. */
+function marked(text: string, q: string, opts: { caseSensitive: boolean; regex: boolean; wholeWord: boolean }): React.ReactNode {
+  const term = q.trim();
+  if (!term || text.length > 600) return text;
+  // A regular expression runs here, on the window's own thread, where it cannot be stopped: one
+  // that can backtrack badly (a repeated group, or a back-reference) is not used for highlighting,
+  // and others only see a short line. The search itself runs elsewhere and is time-limited.
+  if (opts.regex && (riskyRegex(term) || text.length > 300)) return text;
+  let re: RegExp;
+  try {
+    const src = opts.regex ? term : term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    re = new RegExp(opts.wholeWord ? `\\b(?:${src})\\b` : src, opts.caseSensitive ? "g" : "gi");
+  } catch {
+    return text;
+  }
+  const out: React.ReactNode[] = [];
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    if (!m[0]) break;
+    out.push(text.slice(last, m.index), <mark key={m.index}>{m[0]}</mark>);
+    last = m.index! + m[0].length;
+    if (out.length > 40) break;
+  }
+  out.push(text.slice(last));
+  return out;
 }
 
 function SearchView() {
@@ -247,17 +278,26 @@ function SearchView() {
   useEffect(() => {
     if (!workspace || q.trim().length < 2) {
       setHits(null);
+      setBusy(false);
       return;
     }
+    // A search still running for what was typed before is cancelled: its results never replace newer ones.
+    let cancel = () => {};
     const t = setTimeout(() => {
       setBusy(true);
-      platform
-        .searchFolder(workspace, q, { ...opts, maxHits: 2000 })
-        .then((h) => { setHits(h); setErr(null); })
-        .catch((e) => setErr(String(e)))
-        .finally(() => setBusy(false));
+      cancel = searchFolder(workspace, q, { ...opts, maxHits: 2000 }, (u) => {
+        if (u.error) setErr(u.error);
+        else {
+          setHits(u.hits);
+          setErr(null);
+        }
+        if (u.done) setBusy(false);
+      });
     }, 220);
-    return () => clearTimeout(t);
+    return () => {
+      clearTimeout(t);
+      cancel();
+    };
   }, [q, opts, workspace]);
   if (!workspace) return <div className="empty-note">Open a folder to search inside all of its files.</div>;
   const byFile = new Map<string, SearchHit[]>();
@@ -276,14 +316,15 @@ function SearchView() {
         </div>
       </div>
       {err && <div className="empty-note" style={{ color: "var(--danger)" }}>{err}</div>}
-      {hits && !hits.length && !err && <div className="empty-note">No results.</div>}
+      {hits && !hits.length && !err && <div className="empty-note">{busy ? "Searching…" : "No results."}</div>}
+      {!hits && !err && <div className="empty-note">Find words in every file of this folder: notes, code, tables, Word, Excel, PowerPoint and PDF.</div>}
       {hits && hits.length > 0 && <div className="empty-note" style={{ padding: "0 8px 6px" }}>{hits.length}{hits.length >= 2000 ? "+" : ""} {hits.length === 1 ? "result" : "results"} in {byFile.size} {byFile.size === 1 ? "file" : "files"}</div>}
       {[...byFile.entries()].map(([path, hs]) => (
         <div key={path}>
           <div className="hit-file"><KindIcon kind={kindFromName(path)} name={path} className="" />{basename(path)}</div>
-          {hs.map((h) => (
-            <a key={h.line} className="hit" href="#" title={h.text} onClick={(e) => { e.preventDefault(); void openPath(path, { goTo: String(h.line) }); }}>
-              <b>{h.line}</b>{h.text.trim()}
+          {hs.map((h, i) => (
+            <a key={i} className="hit" href="#" title={h.loc ? `${h.loc}: ${h.text}` : h.text} onClick={(e) => { e.preventDefault(); void openPath(path, { goTo: hitTarget(h) }); }}>
+              <b>{hitPlace(h)}</b><span className="hit-text">{marked(h.text.trim(), q, opts)}</span>
             </a>
           ))}
         </div>

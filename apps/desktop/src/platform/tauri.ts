@@ -153,7 +153,9 @@ export function createTauriPlatform(): Platform {
         regex: o.regex,
         wholeWord: o.wholeWord,
         maxHits: o.maxHits,
+        searchId: o.searchId,
       }),
+    cancelSearch: (searchId) => invoke<void>("cancel_search", { searchId }),
     async watch(path) {
       if (android && isContentUri(path)) watchedDocs.add(path);
       else await invoke("watch_file", { path });

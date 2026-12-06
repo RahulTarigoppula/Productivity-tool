@@ -1,7 +1,9 @@
 /** Which engine handles a file, decided by extension and confirmed by sniffing the first bytes. */
 import { extname } from "./paths";
 
-export type Kind = "text" | "markdown" | "csv" | "pdf" | "docx" | "xlsx" | "pptx" | "image" | "media" | "archive" | "binary";
+/** "compare" is not a file format: it is the side-by-side Compare view of two texts (never detected
+ *  from a file, only opened by the Compare commands). */
+export type Kind = "text" | "markdown" | "csv" | "pdf" | "docx" | "xlsx" | "pptx" | "image" | "media" | "archive" | "binary" | "compare";
 
 const MARKDOWN = new Set(["md", "markdown", "mdown", "mkd", "mdx"]);
 const CSV = new Set(["csv", "tsv", "tab"]);
@@ -14,6 +16,10 @@ const BINARY = new Set([
   "avi", "mkv", "wmv", "woff", "woff2", "ttf", "otf", "eot", "sqlite", "db",
   "psd", "iso", "msi", "pdb", "wasm",
 ]);
+
+/** Notes exported from other apps (Evernote, Samsung Notes): they open as a new Markdown note
+ *  (see lib/notes). Google Keep and Simplenote exports are .json or .html and are recognised by content. */
+export const NOTE_EXPORTS = new Set(["enex", "sdocx"]);
 
 /** Older and OpenDocument formats the Office editors open (converting as they load). */
 export const OTHER_OFFICE: Record<string, "docx" | "xlsx" | "pptx"> = {
@@ -40,7 +46,7 @@ export function isOtherOffice(path: string): boolean {
 
 export function kindFromName(path: string): Kind {
   const e = extname(path);
-  if (MARKDOWN.has(e)) return "markdown";
+  if (MARKDOWN.has(e) || NOTE_EXPORTS.has(e)) return "markdown";
   if (CSV.has(e)) return "csv";
   if (e === "pdf") return "pdf";
   if (e === "docx" || e === "docm" || e === "dotx") return "docx";
@@ -93,11 +99,13 @@ export const KIND_LABEL: Record<Kind, string> = {
   media: "Audio or video",
   archive: "ZIP archive",
   binary: "Binary",
+  compare: "Comparison",
 };
 
 export const OPEN_FILTERS = [
   { name: "All supported", extensions: ["*"] },
   { name: "Documents", extensions: ["md", "txt", "docx", "doc", "odt", "rtf", "pdf"] },
+  { name: "Notes (Markdown, to-do lists, Evernote, Samsung Notes, Google Keep)", extensions: ["md", "txt", "enex", "sdocx", "json", "html"] },
   { name: "Spreadsheets", extensions: ["csv", "tsv", "xlsx", "xls", "ods"] },
   { name: "Presentations", extensions: ["pptx", "ppt", "odp"] },
 ];

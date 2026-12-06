@@ -1,6 +1,7 @@
 //! Productivity desktop core: the commands the interface calls.
 
 mod android;
+mod doctext;
 mod files;
 mod office;
 mod store;
@@ -169,16 +170,24 @@ async fn search_folder(
     regex: bool,
     whole_word: bool,
     max_hits: Option<usize>,
+    search_id: Option<u64>,
 ) -> Result<Vec<files::SearchHit>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        files::search(
+        files::search_with_id(
             Path::new(&root),
             &query,
             &SearchOptions { case_sensitive, regex, whole_word, max_hits: max_hits.unwrap_or(2000) },
+            search_id,
         )
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Stop a folder search the interface no longer wants (it was replaced or closed).
+#[tauri::command]
+fn cancel_search(search_id: u64) {
+    files::cancel_search(search_id);
 }
 
 #[tauri::command(async)]
@@ -587,6 +596,7 @@ pub fn run() {
             list_dir,
             find_files,
             search_folder,
+            cancel_search,
             state_get,
             state_set,
             snapshot_list,

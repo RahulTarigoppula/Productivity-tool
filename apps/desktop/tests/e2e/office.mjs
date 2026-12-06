@@ -82,9 +82,12 @@ const frameBox = async () => page.locator("section.doc-pane:not([hidden]) .offic
     assert(Buffer.from((await fsRead("/work/report.pdf")).slice(0, 5)).toString() === "%PDF-", "not a PDF");
   });
 
-  await check("O-6", "an Excel edit is saved with formulas kept", async () => {
+  await check("O-6", "a spreadsheet shows as soon as it is loaded; an Excel edit is saved with formulas kept", async () => {
+    const t0 = Date.now();
     await page.evaluate(() => window.__app.openPath("/work/budget.xlsx"));
     await waitFor(editorReady, 90000, "spreadsheet ready");
+    // The editor bridge reports the spreadsheet as loaded (it used to wait for a 20-second fallback).
+    assert(Date.now() - t0 < 12000, `the spreadsheet took ${Date.now() - t0} ms to show`);
     const b = await frameBox();
     // Cell C2 sits right of the data; the grid starts below the ribbon.
     await page.keyboard.press("Control+Home");

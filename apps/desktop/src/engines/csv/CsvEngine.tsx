@@ -1,8 +1,8 @@
 import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowUpNarrowWide, ArrowDownWideNarrow, Trash2, Filter, Heading, FileText, X, BetweenHorizontalStart, BetweenHorizontalEnd, BetweenVerticalStart, BetweenVerticalEnd } from "lucide-react";
+import { ArrowUpNarrowWide, ArrowDownWideNarrow, Trash2, Filter, Heading, FileText, X, BetweenHorizontalStart, BetweenHorizontalEnd, BetweenVerticalStart, BetweenVerticalEnd, Plus, FileSpreadsheet } from "lucide-react";
 import type { EngineHost, Command } from "../../app/editor-api";
 import { parseAmount } from "../../lib/numfmt";
-import { loadCsv, saveCsv, serializeCsv, columnCount, setCell, emptyRow, insertColumn, deleteColumn, compareCells, looksLikeHeader, type CsvDoc, type CsvRow } from "../../lib/csv";
+import { loadCsv, saveCsv, serializeCsv, columnCount, setCell, emptyRow, insertColumn, deleteColumn, compareParsed, looksLikeHeader, blankRow, type CsvDoc, type CsvRow } from "../../lib/csv";
 import { describeFormat, canEncode } from "../../lib/textcodec";
 import { extname } from "../../lib/paths";
 import { colName } from "../office/ooxml";
@@ -14,14 +14,23 @@ const NUM_W = 52;
 interface Sel { r: number; c: number; r2: number; c2: number }
 const norm = (s: Sel) => ({ r1: Math.min(s.r, s.r2), r2: Math.max(s.r, s.r2), c1: Math.min(s.c, s.c2), c2: Math.max(s.c, s.c2) });
 
-/** The width that fits one column's text (header and the first 2,000 rows). */
-function fitColumn(rows: CsvRow[], c: number, header: boolean): number {
+/** The widths that fit the given columns' text (header and the first 2,000 rows), by column.
+ *  Each row is read once for all the columns. */
+function fitColumns(rows: CsvRow[], cols: number[], header: boolean): Map<number, number> {
   const ctx = document.createElement("canvas").getContext("2d")!;
   ctx.font = "13px Segoe UI, system-ui, sans-serif";
-  let w = 60;
-  for (const r of rows.slice(0, 2000)) w = Math.max(w, ctx.measureText(r.cells[c] ?? "").width + 22);
-  if (header && rows[0]) w = Math.max(w, ctx.measureText(rows[0].cells[c] ?? "").width + 30);
-  return Math.min(480, Math.ceil(w));
+  const w = new Map(cols.map((c) => [c, 60]));
+  const n = Math.min(rows.length, 2000);
+  for (let i = 0; i < n; i++) {
+    const cells = rows[i].cells;
+    for (const c of cols) w.set(c, Math.max(w.get(c)!, ctx.measureText(cells[c] ?? "").width + 22));
+  }
+  if (header && rows[0]) {
+    const head = rows[0].cells;
+    for (const c of cols) w.set(c, Math.max(w.get(c)!, ctx.measureText(head[c] ?? "").width + 30));
+  }
+  for (const c of cols) w.set(c, Math.min(480, Math.ceil(w.get(c)!)));
+  return w;
 }
 
 function measure(rows: CsvRow[], cols: number, header: boolean): number[] {
@@ -32,9 +41,13 @@ function measure(rows: CsvRow[], cols: number, header: boolean): number[] {
   // a default width for the rest, so opening them stays quick).
   const sample = rows.slice(0, cols > 300 ? 40 : 300);
   const mc = Math.min(cols, 300);
-  for (const r of sample) for (let c = 0; c < mc; c++) w[c] = Math.max(w[c], Math.min(320, ctx.measureText(r.cells[c] ?? "").width + 22));
+  for (const r of sample) {
+    const cells = r.cells;
+    for (let c = 0; c < mc; c++) w[c] = Math.max(w[c], Math.min(320, ctx.measureText(cells[c] ?? "").width + 22));
+  }
   // Every header is measured, so even far columns show their names.
-  if (header && rows[0]) for (let c = 0; c < cols; c++) w[c] = Math.max(w[c], Math.min(320, ctx.measureText(rows[0].cells[c] ?? "").width + 30));
+  const head = header && rows[0] ? rows[0].cells : null;
+  if (head) for (let c = 0; c < cols; c++) w[c] = Math.max(w[c], Math.min(320, ctx.measureText(head[c] ?? "").width + 30));
   return w;
 }
 
@@ -69,9 +82,11 @@ interface GridRowProps {
 const GridRow = memo(function GridRow(p: GridRowProps) {
   const { r, row, events } = p;
   const cells: React.ReactNode[] = [];
+  // Read the row's values once (an unedited row reads them from the file's text).
+  const values = row?.cells;
   for (let c = p.colStart; c < p.colEnd; c++) {
     const inSel = c >= p.selC1 && c <= p.selC2;
-    const v = row?.cells[c] ?? "";
+    const v = values?.[c] ?? "";
     cells.push(
       <div
         key={c}
@@ -133,7 +148,7 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
   if (!docRef.current) {
     const d = loadCsv(host.bytes, extname(host.name));
     // An empty file opens as one empty row that still saves back as an empty file.
-    if (!d.rows.length) d.rows = [{ cells: [""], quoted: [false], raw: "", term: "" }];
+    if (!d.rows.length) d.rows = [blankRow()];
     docRef.current = d;
   }
   const [rows, setRowsState] = useState<CsvRow[]>(docRef.current.rows);
@@ -141,7 +156,7 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
   const headerRef = useRef(header);
   headerRef.current = header;
   const cols = Math.max(1, useMemo(() => columnCount({ ...docRef.current, rows }), [rows]));
-  const [widths, setWidths] = useState<number[]>(() => measure(docRef.current.rows, Math.max(1, columnCount(docRef.current)), header));
+  const [widths, setWidths] = useState<number[]>(() => measure(docRef.current.rows, cols, header));
   const [sel, setSel] = useState<Sel>({ r: 0, c: 0, r2: 0, c2: 0 });
   const [editing, setEditingState] = useState<{ r: number; c: number; value: string } | null>(null);
   const editingRef = useRef<{ r: number; c: number; value: string } | null>(null);
@@ -183,11 +198,14 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
   const lowerText = useRef(new WeakMap<CsvRow, string>());
   const lastFilter = useRef<{ rows: CsvRow[]; first: number; f: string; idx: number[] } | null>(null);
   // View rows: data row indices shown in the grid (after the header row, filtered).
-  const view = useMemo(() => {
+  const view = useMemo((): Int32Array | number[] => {
     const f = deferredFilter?.trim().toLowerCase() ?? "";
     if (!f) {
       lastFilter.current = null;
-      return Array.from({ length: Math.min(MAX_VIEW_ROWS, Math.max(0, rows.length - first)) }, (_, k) => k + first);
+      // Every row in order: a typed array is quick to fill and small (4 bytes a row).
+      const all = new Int32Array(Math.min(MAX_VIEW_ROWS, Math.max(0, rows.length - first)));
+      for (let k = 0; k < all.length; k++) all[k] = k + first;
+      return all;
     }
     const lower = (r: CsvRow) => {
       let t = lowerText.current.get(r);
@@ -213,7 +231,7 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
     if (!e) return;
     const di = viewRef.current[e.r];
     const rowsNow = docRef.current.rows;
-    if (di !== undefined && (rowsNow[di]?.cells[e.c] ?? "") !== e.value) {
+    if (di !== undefined && (rowsNow[di]?.cell(e.c) ?? "") !== e.value) {
       const next = rowsNow.slice();
       next[di] = setCell(next[di], e.c, e.value);
       commit(next);
@@ -233,14 +251,14 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
   const beginRename = (c: number) => {
     if (!header || !rows[0]) return;
     headDone.current = false;
-    setHeadEdit({ c, value: rows[0].cells[c] ?? "" });
+    setHeadEdit({ c, value: rows[0].cell(c) });
   };
   const renameColumn = (c: number, value: string) => {
     // Enter and then the input losing focus must rename only once.
     if (headDone.current) return;
     headDone.current = true;
     setHeadEdit(null);
-    if (rows[0] && (rows[0].cells[c] ?? "") !== value) {
+    if (rows[0] && rows[0].cell(c) !== value) {
       const next = rows.slice();
       next[0] = setCell(next[0], c, value);
       setRows(next);
@@ -251,7 +269,7 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
     const di = view[r];
     if (di === undefined) return;
     editDone.current = false;
-    setEditing({ r, c, value: initial ?? rows[di]?.cells[c] ?? "" });
+    setEditing({ r, c, value: initial ?? rows[di]?.cell(c) ?? "" });
   };
   // Moving focus back to the grid blurs the cell editor, and its blur handler
   // would save again with the old closure; only the first finish counts.
@@ -261,7 +279,7 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
     let next: typeof rows | null = null;
     if (editing && save) {
       const di = view[editing.r];
-      if ((rows[di]?.cells[editing.c] ?? "") !== editing.value) {
+      if ((rows[di]?.cell(editing.c) ?? "") !== editing.value) {
         next = rows.slice();
         next[di] = setCell(next[di], editing.c, editing.value);
       }
@@ -314,7 +332,8 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
     for (let r = r1; r <= r2; r++) {
       const row = rows[view[r]];
       if (!row) continue;
-      out.push(Array.from({ length: c2 - c1 + 1 }, (_, i) => row.cells[c1 + i] ?? ""));
+      const cells = row.cells;
+      out.push(Array.from({ length: c2 - c1 + 1 }, (_, i) => cells[c1 + i] ?? ""));
     }
     return out;
   };
@@ -340,8 +359,19 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
       setRows(rows.filter((_, i) => !remove.has(i)));
       setSel({ r: Math.max(0, r1 - 1), c: sel.c, r2: Math.max(0, r1 - 1), c2: sel.c });
     },
-    insertCol(after: boolean) {
-      const at = after ? sel.c + 1 : sel.c;
+    /** A new last row, selected and in view (the "New row" bar under the table). */
+    appendRow() {
+      if (filter) setFilter(null);
+      setRows([...rows, emptyRow(cols, term)]);
+      const r = rows.length - first;
+      setSel({ r, c: 0, r2: r, c2: 0 });
+      tabAnchor.current = null;
+      // The grid has the keyboard at once: the first letter typed goes into the new row.
+      scrollRef.current?.focus();
+      requestAnimationFrame(() => ensureVisible(r, 0));
+    },
+    insertCol(after: boolean, atEnd = false) {
+      const at = atEnd ? cols : after ? sel.c + 1 : sel.c;
       let next = insertColumn(rows, at);
       // With a header row, the new column is named (not left as an empty heading).
       if (header && next[0]) {
@@ -358,7 +388,8 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
     },
     fitColumns(all: boolean) {
       const { c1, c2 } = norm(sel);
-      setWidths((ws) => ws.map((w, i) => (all || (i >= c1 && i <= c2) ? fitColumn(rows, i, header) : w)));
+      const fit = fitColumns(rows, Array.from({ length: all ? cols : c2 - c1 + 1 }, (_, i) => (all ? i : c1 + i)), header);
+      setWidths((ws) => ws.map((w, i) => fit.get(i) ?? w));
     },
     deleteCol() {
       if (cols <= 1) return;
@@ -372,14 +403,18 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
     sort(dir: 1 | -1) {
       const c = sel.c;
       const head = rows.slice(0, first);
-      const body = rows.slice(first).map((r, i) => ({ r, i }));
+      const body = rows.slice(first);
+      // Each row's value and amount are worked out once, not on every comparison.
+      const keys = body.map((r) => r.cell(c));
+      const nums = keys.map((k) => parseAmount(k, decimalComma));
+      const empty = keys.map((k) => !k.trim());
+      const order = body.map((_, i) => i);
       // Empty cells go last in either direction; equal values keep their order.
-      body.sort((a, b) => {
-        const x = (a.r.cells[c] ?? "").trim(), y = (b.r.cells[c] ?? "").trim();
-        if (!x !== !y) return x ? -1 : 1;
-        return dir * compareCells(a.r.cells[c] ?? "", b.r.cells[c] ?? "", decimalComma) || a.i - b.i;
+      order.sort((a, b) => {
+        if (empty[a] !== empty[b]) return empty[a] ? 1 : -1;
+        return dir * compareParsed(keys[a], nums[a], keys[b], nums[b]) || a - b;
       });
-      setRows([...head, ...body.map((x) => x.r)]);
+      setRows([...head, ...order.map((i) => body[i])]);
     },
     clear() {
       const { r1, r2, c1, c2 } = norm(sel);
@@ -388,7 +423,8 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
       for (let r = r1; r <= r2; r++) {
         const di = view[r];
         if (di === undefined) continue;
-        for (let c = c1; c <= c2; c++) if ((next[di].cells[c] ?? "") !== "") { next[di] = setCell(next[di], c, ""); changed = true; }
+        const cells = next[di].cells;
+        for (let c = c1; c <= c2; c++) if ((cells[c] ?? "") !== "") { next[di] = setCell(next[di], c, ""); changed = true; }
       }
       if (changed) setRows(next);
     },
@@ -478,8 +514,9 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
     for (let r = r1; r <= Math.min(r2, r1 + 20000); r++) {
       const row = rows[view[r]];
       if (!row) continue;
+      const cells = row.cells;
       for (let c = c1; c <= c2; c++) {
-        const v = (row.cells[c] ?? "").trim();
+        const v = (cells[c] ?? "").trim();
         if (!v) continue;
         count++;
         // IDs with leading zeros (ZIP codes, item numbers) and long digit strings are labels, not amounts.
@@ -498,7 +535,7 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
     const items = [
       { id: "size", text: `${plural(rows.length - first, "row")} × ${plural(cols, "column")}` },
       // Named as the person sees it: by column name and data row when there is a header row.
-      { id: "cell", text: header && rows[0]?.cells[sel.c]?.trim() ? `${rows[0].cells[sel.c].trim().slice(0, 40)} · row ${sel.r + 1}` : `Cell ${colName(sel.c)}${sel.r + 1}` },
+      { id: "cell", text: header && rows[0]?.cell(sel.c).trim() ? `${rows[0].cell(sel.c).trim().slice(0, 40)} · row ${sel.r + 1}` : `Cell ${colName(sel.c)}${sel.r + 1}` },
     ];
     const num = (n: number, digits: number) => n.toLocaleString(undefined, { maximumFractionDigits: digits });
     if (stats.cells > 1 && stats.nums > 0) items.push({ id: "sum", text: `Sum ${num(stats.sum, 10)} · Average ${num(stats.sum / stats.nums, 4)} · Count ${stats.count}` });
@@ -532,6 +569,7 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
       b("asc", "Sort A to Z by this column", <ArrowUpNarrowWide />, () => opsRef.current.sort(1), "d"),
       b("desc", "Sort Z to A by this column", <ArrowDownWideNarrow />, () => opsRef.current.sort(-1), "d"),
       b("filter", "Filter rows", <Filter />, () => setFilter((f) => (f === null ? "" : null)), "e", { active: filter !== null, shortcut: "Ctrl+F" }),
+      b("sheet", "Open in the spreadsheet editor: formulas, charts, pivot tables", <FileSpreadsheet />, () => void import("../../app/commands").then((m) => m.runCommand("csv.toWorkbook")), "f", { text: "Spreadsheet" }),
       b("text", "Open as plain text", <FileText />, () => host.openAs("text"), "f", { overflow: true }),
     ]);
   }, [header, filter, host]);
@@ -648,6 +686,7 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
   const visibleCols = Array.from({ length: Math.max(0, colEnd - colStart) }, (_, i) => colStart + i);
   // A column being renamed stays drawn while the grid scrolls sideways, so its editor keeps focus.
   const headCols = headEdit && (headEdit.c < colStart || headEdit.c >= colEnd) && headEdit.c < cols ? [...visibleCols, headEdit.c] : visibleCols;
+  const headCells = header ? rows[0]?.cells : undefined;
 
   const resize = (c: number, e: React.MouseEvent) => {
     e.preventDefault();
@@ -732,9 +771,13 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
         onKeyDown={onKeyDown}
         onScroll={(e) => setScroll({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight, left: e.currentTarget.scrollLeft, width: e.currentTarget.clientWidth })}
       >
-        <div style={{ height: (view.length + 1) * ROW_H, width: totalW, position: "relative" }}>
+        <div style={{ height: (view.length + 1) * ROW_H + (filter ? 0 : ROW_H + 8), width: totalW + 40, position: "relative" }}>
           <div className="csv-head" style={{ width: totalW }} role="row" aria-rowindex={1}>
             <div className="csv-corner" style={{ width: NUM_W }} role="columnheader" aria-colindex={1} aria-label="Row" onClick={() => setSel({ r: 0, c: 0, r2: view.length - 1, c2: cols - 1 })} />
+            {/* Add a column at the end (for the mouse; the keyboard has Insert column in the menus). */}
+            <button type="button" className="csv-add-col" tabIndex={-1} onMouseDown={(e) => e.preventDefault()} style={{ left: totalW }} title="Add a column" aria-label="Add a column" onClick={() => opsRef.current.insertCol(true, true)}>
+              <Plus />
+            </button>
             {headCols.map((c) => (
               <div
                 key={c}
@@ -745,7 +788,7 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
                 onClick={(e) => setSel(e.shiftKey ? { ...sel, r2: view.length - 1, c2: c } : { r: 0, c, r2: view.length - 1, c2: c })}
                 // With a header row, double-click a column name to rename it.
                 onDoubleClick={() => beginRename(c)}
-                title={header ? `${rows[0]?.cells[c] ?? ""} (double-click to rename)` : colName(c)}
+                title={header ? `${headCells?.[c] ?? ""} (double-click to rename)` : colName(c)}
               >
                 {headEdit?.c === c ? (
                   <input
@@ -763,7 +806,7 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
                     onBlur={() => renameColumn(c, headEdit.value)}
                   />
                 ) : (
-                  <span className="t">{header ? rows[0]?.cells[c] || colName(c) : colName(c)}</span>
+                  <span className="t">{header ? headCells?.[c] || colName(c) : colName(c)}</span>
                 )}
                 <span
                   className="grip"
@@ -773,7 +816,7 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
                   onClick={(e) => e.stopPropagation()}
                   onDoubleClick={(e) => {
                     e.stopPropagation();
-                    const w = fitColumn(rows, c, header);
+                    const w = fitColumns(rows, [c], header).get(c)!;
                     setWidths((ws) => ws.map((x, i) => (i === c ? w : x)));
                   }}
                 />
@@ -805,6 +848,11 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
               />
             );
           })}
+          {!filter && (
+            <button type="button" className="csv-add-row" tabIndex={-1} onMouseDown={(e) => e.preventDefault()} style={{ top: (view.length + 1) * ROW_H + 4, width: Math.min(totalW, 360) }} onClick={() => opsRef.current.appendRow()}>
+              <Plus /> New row
+            </button>
+          )}
           {editing && (
             <textarea
               className="csv-editor"

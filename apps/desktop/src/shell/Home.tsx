@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { NotebookText, FileCode2, Sheet, FolderOpen, FileSearch, Pin, PinOff, X, FileType, FileSpreadsheet, Presentation, Search, Clock, Sparkles } from "lucide-react";
+import { NotebookText, FileCode2, Sheet, FolderOpen, FileSearch, Pin, PinOff, X, FileType, FileSpreadsheet, Presentation, Search, Clock, Sparkles, ShieldCheck, CalendarDays, ListTodo, StickyNote } from "lucide-react";
 import { platform } from "../platform";
 import { useStore } from "../app/store";
-import { newFile, newOfficeFile, pickAndOpen, openFolder, openPath, togglePin, removeRecent, takeLastTabClosed } from "../app/actions";
+import { newFile, newOfficeFile, newTodoList, newStickyNote, pickAndOpen, openFolder, openPath, togglePin, removeRecent, takeLastTabClosed } from "../app/actions";
 import { basename, dirname, samePath } from "../lib/paths";
 import { rank } from "../lib/fuzzy";
 import { KindIcon } from "./icons";
@@ -15,6 +15,22 @@ export function timeAgo(ms: number): string {
   if (d < 86400) return `${Math.floor(d / 3600)} h ago`;
   if (d < 86400 * 7) return `${Math.floor(d / 86400)} d ago`;
   return new Date(ms).toLocaleDateString();
+}
+
+/** Recent files in groups by the day they were opened: Today, Yesterday, This week, Earlier. */
+function groupByDay<T extends { opened: number }>(items: T[]): [string, T[]][] {
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  const today = start.getTime(), day = 86_400_000;
+  const label = (t: number) => (t >= today ? "Today" : t >= today - day ? "Yesterday" : t >= today - 6 * day ? "This week" : "Earlier");
+  const out: [string, T[]][] = [];
+  for (const it of items) {
+    const l = label(it.opened);
+    const last = out[out.length - 1];
+    if (last && last[0] === l) last[1].push(it);
+    else out.push([l, [it]]);
+  }
+  return out;
 }
 
 export function Home() {
@@ -37,7 +53,7 @@ export function Home() {
     return (
       <li key={r.path} className="recent-row">
         <button type="button" className="recent-open" onClick={() => void openPath(r.path)}>
-          <KindIcon kind={r.kind} name={r.path} className="" />
+          <span className={`kind-tile k-${r.kind}`}><KindIcon kind={r.kind} name={r.path} className="" /></span>
           <span className="recent-text">
             <span className="n">{name}</span>
             <span className="p">{dirname(r.path)}</span>
@@ -120,6 +136,19 @@ export function Home() {
         </div>
 
         <div className="open-row">
+          <button className="open-btn" onClick={() => void import("../app/commands").then((m) => m.openTodaysNote())}>
+            <CalendarDays />
+            <span className="t">Today's note</span>
+            <span className="kbd keys-only">Ctrl+Alt+D</span>
+          </button>
+          <button className="open-btn" onClick={() => void newTodoList()}>
+            <ListTodo />
+            <span className="t">To-do list</span>
+          </button>
+          <button className="open-btn" onClick={() => void newStickyNote()}>
+            <StickyNote />
+            <span className="t">Sticky note</span>
+          </button>
           <button className="open-btn" onClick={() => void pickAndOpen()}>
             <FileSearch />
             <span className="t">Open a file</span>
@@ -142,7 +171,19 @@ export function Home() {
         )}
         <h2 id="home-recent">{q ? "Matches" : "Recent"}</h2>
         {items.length ? (
-          <ul className="recent-list" aria-labelledby="home-recent">{items.map(row)}</ul>
+          q ? (
+            <ul className="recent-list" aria-labelledby="home-recent">{items.map(row)}</ul>
+          ) : (
+            // Grouped by when the files were opened, so the one from this morning is easy to find.
+            <div className="recent-groups">
+              {groupByDay(items).map(([label, list]) => (
+                <section key={label} className="recent-group">
+                  <h3>{label}</h3>
+                  <ul className="recent-list" aria-label={`Recent: ${label}`}>{list.map(row)}</ul>
+                </section>
+              ))}
+            </div>
+          )
         ) : (
           <div className="home-empty">
             <Clock />
@@ -154,6 +195,10 @@ export function Home() {
             </div>
           </div>
         )}
+        <footer className="home-foot">
+          <ShieldCheck aria-hidden />
+          <span>Works offline. Your files stay on this device and are never uploaded.</span>
+        </footer>
       </div>
     </div>
   );

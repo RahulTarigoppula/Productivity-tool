@@ -1,16 +1,27 @@
 /** CSV/TSV model that preserves the original file exactly.
- *  Every row keeps its original text; only rows that were edited are re-serialised. */
+ *  Every row keeps its original text; only rows that were edited are re-serialised.
+ *
+ *  Memory: an unedited row is only a position in the file's text (a small object of five numbers
+ *  and references); its values are read from that text when they are asked for. A 200,000-row table
+ *  so costs a few megabytes on top of its text, instead of an array of strings and flags per row.
+ *  Only edited and new rows hold their values as strings. */
 import { parseAmount } from "./numfmt";
 import { decodeTextRaw, encodeText, type TextFormat } from "./textcodec";
 
 export interface CsvRow {
-  cells: string[];
+  /** The row's values. For an unedited row they are read from the file's text on every access
+   *  (a new array each time), so read them once per row in loops over columns. */
+  readonly cells: string[];
   /** Whether each field was quoted in the source (re-used when the row is re-serialised). */
-  quoted: boolean[];
+  readonly quoted: boolean[];
   /** Original text of the row including its line terminator; null once edited. */
-  raw: string | null;
+  readonly raw: string | null;
   /** Line terminator after this row: "\r\n", "\n", "\r" or "" for a final row with none. */
-  term: string;
+  readonly term: string;
+  /** Number of values in the row (known without reading them). */
+  readonly count: number;
+  /** One value ("" past the row's end), without reading the others where possible. */
+  cell(c: number): string;
 }
 
 export interface CsvDoc {
@@ -20,6 +31,134 @@ export interface CsvDoc {
   /** Whether the file ended with a line break (kept on save whatever row ends up last). */
   finalNewline: boolean;
   format: TextFormat;
+}
+
+/** The text of one file, shared by all of its unedited rows. */
+interface CsvSource {
+  readonly text: string;
+  readonly delimiter: string;
+}
+
+const QUOTE = 34, CR = 13, LF = 10;
+
+/** An unedited row: where it sits in the source text. */
+class SourceRow implements CsvRow {
+  constructor(
+    readonly src: CsvSource,
+    /** Start of the row and end of its values (before the line terminator) in the source text. */
+    readonly start: number,
+    readonly end: number,
+    readonly term: string,
+    readonly count: number,
+  ) {}
+  get cells(): string[] {
+    return readFields(this.src, this.start, this.end, null);
+  }
+  get quoted(): boolean[] {
+    const q: boolean[] = [];
+    readFields(this.src, this.start, this.end, q);
+    return q;
+  }
+  get raw(): string {
+    return this.src.text.slice(this.start, this.end + this.term.length);
+  }
+  cell(c: number): string {
+    if (c < 0 || c >= this.count) return "";
+    const { text, delimiter } = this.src;
+    // A row without quotes: the value lies between two delimiters.
+    if (!hasQuote(text, this.start, this.end)) {
+      let a = this.start;
+      for (let k = 0; k < c; k++) a = text.indexOf(delimiter, a) + 1;
+      const b = c === this.count - 1 ? this.end : text.indexOf(delimiter, a);
+      return text.slice(a, b);
+    }
+    return this.cells[c] ?? "";
+  }
+}
+
+/** An edited or new row: its values as strings. */
+class EditedRow implements CsvRow {
+  constructor(
+    readonly cells: string[],
+    /** Quoted flags of fields that were quoted in the source; null when none was. */
+    readonly flags: boolean[] | null,
+    readonly term: string,
+  ) {}
+  get quoted(): boolean[] {
+    return this.flags ? this.cells.map((_, i) => !!this.flags![i]) : this.cells.map(() => false);
+  }
+  get raw(): null {
+    return null;
+  }
+  get count(): number {
+    return this.cells.length;
+  }
+  cell(c: number): string {
+    return this.cells[c] ?? "";
+  }
+}
+
+function hasQuote(text: string, start: number, end: number): boolean {
+  for (let k = start; k < end; k++) if (text.charCodeAt(k) === QUOTE) return true;
+  return false;
+}
+
+/** The values of the row text in [start, end) (which holds no line break outside quotes), and,
+ *  when `quoted` is given, whether each was quoted. Same rules as the row scan in parseCsv. */
+function readFields(src: CsvSource, start: number, end: number, quoted: boolean[] | null): string[] {
+  const { text, delimiter } = src;
+  if (!hasQuote(text, start, end)) {
+    const cells = start === end ? [""] : text.slice(start, end).split(delimiter);
+    if (quoted) for (let k = 0; k < cells.length; k++) quoted.push(false);
+    return cells;
+  }
+  const D = delimiter.charCodeAt(0);
+  const fieldEnd = (k: number) => {
+    while (k < end) {
+      const c = text.charCodeAt(k);
+      if (c === D || c === LF || c === CR) break;
+      k++;
+    }
+    return k;
+  };
+  const cells: string[] = [];
+  let i = start;
+  for (;;) {
+    let value: string, wasQuoted = false;
+    if (i < end && text.charCodeAt(i) === QUOTE) {
+      // A quoted field: "" inside stands for one quote; it may hold delimiters and line breaks.
+      wasQuoted = true;
+      let parts = "", j = i + 1;
+      for (;;) {
+        const q = text.indexOf('"', j);
+        if (q < 0 || q >= end) {
+          parts += text.slice(j, end);
+          j = end;
+          break;
+        }
+        if (q + 1 < end && text.charCodeAt(q + 1) === QUOTE) {
+          parts += text.slice(j, q + 1);
+          j = q + 2;
+          continue;
+        }
+        parts += text.slice(j, q);
+        j = q + 1;
+        break;
+      }
+      // Anything between the closing quote and the next delimiter stays part of the value.
+      const k = fieldEnd(j);
+      value = parts + text.slice(j, k);
+      i = k;
+    } else {
+      const k = fieldEnd(i);
+      value = text.slice(i, k);
+      i = k;
+    }
+    cells.push(value);
+    quoted?.push(wasQuoted);
+    if (i >= end) return cells;
+    i++; // the delimiter
+  }
 }
 
 const CANDIDATES = [",", ";", "\t", "|"];
@@ -53,15 +192,14 @@ export function detectDelimiter(text: string, hint?: string): string {
   return best;
 }
 
-/** Splits CSV text into rows, keeping each row's original text. Fields are found by scanning ahead
- *  and slicing whole runs of text (a 1,000,000-row file parses in about a second). */
+/** Splits CSV text into rows. Only the row boundaries and value counts are found here: rows
+ *  without quotes are measured with indexOf (no per-character loop, no strings made), rows with
+ *  quotes field by field. Values are read later, from the text, when a row is shown or used. */
 export function parseCsv(text: string, delimiter: string): CsvRow[] {
+  const src: CsvSource = { text, delimiter };
   const rows: CsvRow[] = [];
   const n = text.length;
   const D = delimiter.charCodeAt(0);
-  const QUOTE = 34, CR = 13, LF = 10;
-  let i = 0, rowStart = 0;
-  let cells: string[] = [], quoted: boolean[] = [];
   /** Index of the next delimiter or line break at or after k. */
   const fieldEnd = (k: number) => {
     while (k < n) {
@@ -71,58 +209,68 @@ export function parseCsv(text: string, delimiter: string): CsvRow[] {
     }
     return k;
   };
+  // The next quote, carriage return, line feed and delimiter at or after the current position
+  // (n when there is none), each looked up again only once passed, so the scan stays linear.
+  const next = (ch: string, from: number) => {
+    const k = text.indexOf(ch, from);
+    return k < 0 ? n : k;
+  };
+  let nQ = next('"', 0), nCR = next("\r", 0), nLF = next("\n", 0), nD = next(delimiter, 0);
   // Text that ends exactly after a line break has no further row.
-  while (i < n || cells.length > 0 || rowStart < n) {
-    let value: string, wasQuoted = false;
-    if (i < n && text.charCodeAt(i) === QUOTE) {
-      // A quoted field: "" inside stands for one quote; it may hold delimiters and line breaks.
-      wasQuoted = true;
-      let parts = "", j = i + 1;
-      for (;;) {
-        const q = text.indexOf('"', j);
-        if (q < 0) {
-          parts += text.slice(j);
-          j = n;
-          break;
-        }
-        if (text.charCodeAt(q + 1) === QUOTE) {
-          parts += text.slice(j, q + 1);
-          j = q + 2;
-          continue;
-        }
-        parts += text.slice(j, q);
-        j = q + 1;
-        break;
+  let start = 0;
+  while (start < n) {
+    if (nQ < start) nQ = next('"', start);
+    if (nCR < start) nCR = next("\r", start);
+    if (nLF < start) nLF = next("\n", start);
+    let end = nCR < nLF ? nCR : nLF;
+    let count = 1;
+    if (nQ >= end) {
+      // No quote before the line break: the values are whatever lies between delimiters.
+      if (nD < start) nD = next(delimiter, start);
+      while (nD < end) {
+        count++;
+        nD = next(delimiter, nD + 1);
       }
-      // Anything between the closing quote and the next delimiter stays part of the value.
-      const k = fieldEnd(j);
-      value = parts + text.slice(j, k);
-      i = k;
     } else {
-      const k = fieldEnd(i);
-      value = text.slice(i, k);
-      i = k;
+      // A quote: walk the row field by field, as the values will be read.
+      let i = start;
+      count = 0;
+      for (;;) {
+        if (i < n && text.charCodeAt(i) === QUOTE) {
+          let j = i + 1;
+          for (;;) {
+            const q = text.indexOf('"', j);
+            if (q < 0) {
+              j = n;
+              break;
+            }
+            if (text.charCodeAt(q + 1) === QUOTE) {
+              j = q + 2;
+              continue;
+            }
+            j = q + 1;
+            break;
+          }
+          i = fieldEnd(j);
+        } else i = fieldEnd(i);
+        count++;
+        if (i >= n || text.charCodeAt(i) !== D) break;
+        i++;
+      }
+      end = i;
     }
-    cells.push(value);
-    quoted.push(wasQuoted);
-    if (i >= n) {
-      rows.push({ cells, quoted, raw: text.slice(rowStart), term: "" });
-      break;
-    }
-    const c = text.charCodeAt(i);
-    if (c === D) {
-      i++;
-      continue;
-    }
-    const term = c === CR && text.charCodeAt(i + 1) === LF ? "\r\n" : c === CR ? "\r" : "\n";
-    i += term.length;
-    rows.push({ cells, quoted, raw: text.slice(rowStart, i), term });
-    rowStart = i;
-    cells = [];
-    quoted = [];
-    if (i >= n) break;
+    let term = "";
+    if (end < n) term = text.charCodeAt(end) === CR ? (text.charCodeAt(end + 1) === LF ? "\r\n" : "\r") : "\n";
+    rows.push(new SourceRow(src, start, end, term, count));
+    start = end + term.length;
+    if (!term) break;
   }
   return rows;
+}
+
+/** A row that reads back as nothing at all (an empty file shown as one empty row). */
+export function blankRow(): CsvRow {
+  return new SourceRow({ text: "", delimiter: "," }, 0, 0, "", 1);
 }
 
 function needsQuotes(v: string, delimiter: string): boolean {
@@ -130,25 +278,50 @@ function needsQuotes(v: string, delimiter: string): boolean {
 }
 
 export function serializeRow(row: CsvRow, delimiter: string): string {
+  const quoted = row instanceof EditedRow ? row.flags : row.quoted;
   return row.cells
-    .map((v, i) => (row.quoted[i] || needsQuotes(v, delimiter) ? `"${v.replace(/"/g, '""')}"` : v))
+    .map((v, i) => (quoted?.[i] || needsQuotes(v, delimiter) ? `"${v.replace(/"/g, '""')}"` : v))
     .join(delimiter);
 }
 
 export function serializeCsv(doc: CsvDoc): string {
-  const last = doc.rows.length - 1;
-  return doc.rows
-    .map((r, i) => {
-      // Every row except the last needs a terminator (rows can move, for example after sorting);
-      // the last row ends the way the file originally ended.
-      const term = i < last ? r.term || doc.eol : doc.finalNewline ? r.term || doc.eol : "";
-      // A row that had no line break of its own (the last one, or one whose open quote ran to the
-      // end of the file) is written afresh once it is no longer last, so it cannot swallow the next row.
-      const reuse = r.raw !== null && (r.term !== "" || i === last);
-      const body = reuse ? r.raw!.slice(0, r.raw!.length - r.term.length) : serializeRow(r, doc.delimiter);
-      return body + term;
-    })
-    .join("");
+  const rows = doc.rows;
+  const last = rows.length - 1;
+  const out: string[] = [];
+  // Unedited rows that follow each other in the same source text are copied as one piece.
+  let run: CsvSource | null = null, runStart = 0, runEnd = 0;
+  const flush = () => {
+    if (run) out.push(run.text.slice(runStart, runEnd));
+    run = null;
+  };
+  for (let i = 0; i <= last; i++) {
+    const r = rows[i];
+    // Every row except the last needs a terminator (rows can move, for example after sorting);
+    // the last row ends the way the file originally ended.
+    const term = i < last ? r.term || doc.eol : doc.finalNewline ? r.term || doc.eol : "";
+    // A row that had no line break of its own (the last one, or one whose open quote ran to the
+    // end of the file) is written afresh once it is no longer last, so it cannot swallow the next row.
+    if (r instanceof SourceRow && (r.term !== "" || i === last)) {
+      if (term === r.term) {
+        // Exactly the original text, line break included.
+        if (run === r.src && runEnd === r.start) runEnd = r.end + term.length;
+        else {
+          flush();
+          run = r.src;
+          runStart = r.start;
+          runEnd = r.end + term.length;
+        }
+        continue;
+      }
+      flush();
+      out.push(r.src.text.slice(r.start, r.end) + term);
+      continue;
+    }
+    flush();
+    out.push(serializeRow(r, doc.delimiter) + term);
+  }
+  flush();
+  return out.join("");
 }
 
 export function loadCsv(bytes: Uint8Array, extension = ""): CsvDoc {
@@ -166,54 +339,72 @@ export function saveCsv(doc: CsvDoc): Uint8Array {
 
 export function columnCount(doc: CsvDoc): number {
   let m = 0;
-  for (const r of doc.rows) if (r.cells.length > m) m = r.cells.length;
+  const rows = doc.rows;
+  for (let i = 0; i < rows.length; i++) {
+    const k = rows[i].count;
+    if (k > m) m = k;
+  }
   return m;
 }
 
+/** A row's values and quoted flags (null when none is quoted), as copies that can be changed. */
+function editable(row: CsvRow): { cells: string[]; flags: boolean[] | null } {
+  if (row instanceof EditedRow) return { cells: row.cells.slice(), flags: row.flags?.slice() ?? null };
+  const flags: boolean[] = [];
+  const cells = row instanceof SourceRow ? readFields(row.src, row.start, row.end, flags) : row.cells.slice();
+  if (!(row instanceof SourceRow)) flags.push(...row.quoted);
+  return { cells, flags: flags.includes(true) ? flags : null };
+}
+
+/** A row with the given values (and quoted flags, if any field must keep its quotes). */
+export function makeRow(cells: string[], term: string, quoted: boolean[] | null = null): CsvRow {
+  return new EditedRow(cells, quoted && quoted.includes(true) ? quoted : null, term);
+}
+
 export function setCell(row: CsvRow, col: number, value: string): CsvRow {
-  const cells = row.cells.slice();
-  const quoted = row.quoted.slice();
-  while (cells.length <= col) {
-    cells.push("");
-    quoted.push(false);
-  }
+  const { cells, flags } = editable(row);
+  while (cells.length <= col) cells.push("");
   cells[col] = value;
-  return { cells, quoted, raw: null, term: row.term };
+  return new EditedRow(cells, flags, row.term);
 }
 
 export function emptyRow(cols: number, term: string): CsvRow {
-  return { cells: Array(cols).fill(""), quoted: Array(cols).fill(false), raw: null, term };
+  return new EditedRow(Array(cols).fill(""), null, term);
 }
 
 export function insertColumn(rows: CsvRow[], at: number): CsvRow[] {
   return rows.map((r) => {
-    const cells = r.cells.slice();
-    const quoted = r.quoted.slice();
+    const { cells, flags } = editable(r);
     cells.splice(at, 0, "");
-    quoted.splice(at, 0, false);
-    return { cells, quoted, raw: null, term: r.term };
+    // Flags past the end read as false, so a short list needs no padding.
+    flags?.splice(at, 0, false);
+    return new EditedRow(cells, flags, r.term);
   });
 }
 
 export function deleteColumn(rows: CsvRow[], at: number): CsvRow[] {
   return rows.map((r) => {
-    if (at >= r.cells.length) return r;
-    const cells = r.cells.slice();
-    const quoted = r.quoted.slice();
+    if (at >= r.count) return r;
+    const { cells, flags } = editable(r);
     cells.splice(at, 1);
-    quoted.splice(at, 1);
-    return { cells, quoted, raw: null, term: r.term };
+    flags?.splice(at, 1);
+    return new EditedRow(cells, flags && flags.includes(true) ? flags : null, r.term);
   });
+}
+
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+/** compareCells with both values' amounts already worked out (parseAmount, null when not one). */
+export function compareParsed(a: string, na: number | null, b: string, nb: number | null): number {
+  if (na !== null && nb !== null) return na - nb;
+  if ((na !== null) !== (nb !== null)) return na !== null ? -1 : 1;
+  return collator.compare(a, b);
 }
 
 /** Compare two cell values the way people expect: numbers and amounts ($1,200.50) numerically,
  *  otherwise naturally. */
 export function compareCells(a: string, b: string, decimalComma = false): number {
-  const na = parseAmount(a, decimalComma), nb = parseAmount(b, decimalComma);
-  const aNum = na !== null, bNum = nb !== null;
-  if (aNum && bNum) return na - nb;
-  if (aNum !== bNum) return aNum ? -1 : 1;
-  return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+  return compareParsed(a, parseAmount(a, decimalComma), b, parseAmount(b, decimalComma));
 }
 
 export function toTable(doc: CsvDoc): string[][] {

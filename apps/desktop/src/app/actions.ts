@@ -7,6 +7,7 @@ import {
   DEFAULT_SETTINGS, type Tab, type Settings, type RecentItem,
 } from "./store";
 import { ask } from "./dialogs";
+import { detectNoteFormat, convertNote } from "../lib/notes";
 
 const MAX_OPEN_BYTES = 300 * 1024 * 1024;
 const TEXT_KINDS: Kind[] = ["text", "markdown", "csv"];
@@ -59,7 +60,9 @@ export function engineSetDirty(id: string, dirty: boolean) {
   if (dirty) bumpEdit(id);
   if (!dirty && t.baselineUnsaved) return;
   if (t.dirty === dirty) return;
-  updateTab(id, { dirty, saveState: dirty ? "edited" : t.path ? (t.readonly ? "readonly" : "saved") : "new" });
+  // A comparison has no file of its own, but what it shows is on disk (each side is its file).
+  const onDisk = !!t.path || t.kind === "compare";
+  updateTab(id, { dirty, saveState: dirty ? "edited" : onDisk ? (t.readonly ? "readonly" : "saved") : "new" });
   if (!dirty) {
     clearTimeout(autoSaveTimers.get(id));
     clearTimeout(recoveryTimers.get(id));
@@ -194,10 +197,16 @@ let openedDuringRestore = false;
 
 export async function openPath(path: string, opts: OpenOptions = {}): Promise<string | null> {
   if (restoringSession && opts.activate !== false) openedDuringRestore = true;
-  const existing = findTabByPath(path, opts.kind);
+  // A note export opened before is shown again (it is open as a note made from it).
+  const existing = findTabByPath(path, opts.kind) ?? (opts.kind ? undefined : getState().tabs.find((t) => !t.path && t.convertedFrom && samePath(t.convertedFrom, path)));
   if (existing && !opts.bytes) {
     if (opts.activate !== false) activate(existing.id);
-    if (opts.goTo) handles.get(existing.id)?.goTo?.(opts.goTo);
+    if (opts.goTo) {
+      // After the tab is shown (a hidden PDF viewer cannot scroll), or once a sleeping tab wakes.
+      const loc = opts.goTo;
+      if (handles.has(existing.id)) setTimeout(() => handles.get(existing.id)?.goTo?.(loc), 30);
+      else pendingGoTo.set(existing.id, loc);
+    }
     return existing.id;
   }
   const id = newId();
@@ -218,6 +227,17 @@ export async function openPath(path: string, opts: OpenOptions = {}): Promise<st
     // what Word does too, and the first save writes a real one.
     const blank = emptyNamed && /^(docx|xlsx|pptx)$/.test(extname(path)) ? (emptyNamed as "docx" | "xlsx" | "pptx") : null;
     if (blank) bytes = await blankOffice(blank);
+    // Notes exported from another app (Google Keep, Evernote, Samsung Notes…) open as a new
+    // Markdown note; the export itself is never written to.
+    const noteFormat = !opts.kind && !opts.bytes ? detectNoteFormat(path, bytes) : null;
+    const note = noteFormat ? await convertNote(basename(path), bytes, noteFormat) : null;
+    if (note) {
+      tabBytes.set(id, new TextEncoder().encode(note.markdown));
+      updateTab(id, { path: null, name: note.name, kind: "markdown", convertedFrom: path, loading: false, dirty: false, saveState: "new", notice: { text: note.notice, tone: "info" } });
+      void addRecent(path, "markdown");
+      updateTitle();
+      return id;
+    }
     const kind = opts.kind ?? detectKind(path, bytes);
     const named = kindFromName(path);
     const mismatch = !opts.kind && named !== kind && ["pdf", "docx", "xlsx", "pptx"].includes(named) && bytes.length > 0;
@@ -282,14 +302,30 @@ async function warnIfOpenInOffice(id: string, path: string) {
   }
 }
 
-export function openBytes(name: string, bytes: Uint8Array, opts: { kind?: Kind; dirty?: boolean; notice?: Tab["notice"]; path?: string | null } = {}): string {
+export function openBytes(name: string, bytes: Uint8Array, opts: { kind?: Kind; dirty?: boolean; notice?: Tab["notice"]; path?: string | null; viewState?: unknown } = {}): string {
   const id = newId();
   const kind = opts.kind ?? detectKind(name, bytes);
   tabBytes.set(id, bytes);
-  const tab: Tab = { id, path: opts.path ?? null, name, kind, dirty: !!opts.dirty, baselineUnsaved: !!opts.dirty, saveState: opts.dirty ? "recovered" : "new", version: 0, notice: opts.notice };
+  const tab: Tab = { id, path: opts.path ?? null, name, kind, dirty: !!opts.dirty, baselineUnsaved: !!opts.dirty, saveState: opts.dirty ? "recovered" : "new", version: 0, notice: opts.notice, viewState: opts.viewState };
   setState((s) => ({ tabs: [...s.tabs, tab] }));
   activate(id);
   return id;
+}
+
+/** Like openBytes, but a note exported from another app (a Google Keep note in a Takeout ZIP, an
+ *  Evernote export…) opens as a Markdown note made from it. */
+export async function openBytesOrNote(name: string, bytes: Uint8Array, opts: { notice?: Tab["notice"] } = {}): Promise<string | null> {
+  const format = detectNoteFormat(name, bytes);
+  if (format) {
+    try {
+      const note = await convertNote(name, bytes, format);
+      if (note) return openBytes(note.name, new TextEncoder().encode(note.markdown), { kind: "markdown", notice: { text: note.notice, tone: "info" } });
+    } catch (e) {
+      toast(`${name} could not be opened as a note: ${e instanceof Error ? e.message : String(e)}`, "error");
+      return null;
+    }
+  }
+  return openBytes(name, bytes, opts);
 }
 
 const TEMPLATES: Partial<Record<Kind, string>> = {
@@ -301,6 +337,25 @@ const TEMPLATES: Partial<Record<Kind, string>> = {
 export function newFile(kind: Kind = "markdown", content?: string) {
   const name = untitledName(kind);
   return openBytes(name, new TextEncoder().encode(content ?? TEMPLATES[kind] ?? ""), { kind });
+}
+
+/** A new to-do list: a title and a few empty tasks, the cursor in the first one. */
+export function newTodoList() {
+  const head = "# To-do list\n\n- [ ] ";
+  return openBytes(freeName("To-do list", "md"), new TextEncoder().encode(`${head}\n- [ ] \n- [ ] \n`), { kind: "markdown", viewState: { anchor: head.length } });
+}
+
+/** A new sticky note: a short note, ready to type in. */
+export function newStickyNote() {
+  return openBytes(freeName("Sticky note", "md"), new Uint8Array(), { kind: "markdown" });
+}
+
+/** "Base.ext", or "Base 2.ext" and so on when a tab already has that name. */
+function freeName(base: string, ext: string): string {
+  const used = new Set(getState().tabs.map((t) => t.name));
+  let name = `${base}.${ext}`;
+  for (let i = 2; used.has(name); i++) name = `${base} ${i}.${ext}`;
+  return name;
 }
 
 const OFFICE_TEMPLATES = {
@@ -409,6 +464,8 @@ async function saveTabNow(id: string, opts: { as?: boolean; explicit?: boolean }
   handle?.flush?.();
   const tab = getState().tabs.find((t) => t.id === id);
   if (!tab || !handle) return false;
+  // A comparison writes each edited side back to its own file.
+  if (tab.kind === "compare") return (await import("./compare")).saveCompare(id, opts);
   if (handle.canSave === false) {
     toast("This preview is read-only. Use Export to save it in another format.");
     return false;
@@ -427,7 +484,8 @@ async function saveTabNow(id: string, opts: { as?: boolean; explicit?: boolean }
   let path = tab.path;
   if (!path || opts.as || tab.readonly || tab.saveAsModern) {
     const modern = tab.saveAsModern;
-    const def = modern && tab.path ? withExtension(tab.path, modern) : tab.path ?? join(getState().workspace ?? "", firstSaveName(tab, handle));
+    // A note made from another app's export is offered a place beside that export.
+    const def = modern && tab.path ? withExtension(tab.path, modern) : tab.path ?? (tab.convertedFrom ? join(dirname(tab.convertedFrom), tab.name) : join(getState().workspace ?? "", firstSaveName(tab, handle)));
     path = await platform.pickSave({ defaultPath: def, filters: modern ? filtersFor(tab.kind, `x.${modern}`) : filtersFor(tab.kind, tab.name) });
     if (!path) return cancelSave(handle);
     // Saving keeps the file's own kind of content: a note named .docx would still be plain text,
@@ -480,7 +538,7 @@ async function saveTabNow(id: string, opts: { as?: boolean; explicit?: boolean }
       saveState: stillDirty ? "edited" : "saved",
       conflict: undefined,
       // Notes about the old file (an older format, a damaged one, recovered work) are done with now.
-      notice: tab.saveAsModern || current?.notice?.tone === "warn" ? undefined : current?.notice?.text.startsWith("Recovered") ? undefined : current?.notice,
+      notice: tab.saveAsModern || (tab.convertedFrom && !tab.path) || current?.notice?.tone === "warn" ? undefined : current?.notice?.text.startsWith("Recovered") ? undefined : current?.notice,
       error: undefined,
     });
     if (remountBytes || (pathChanged && newKind !== tab.kind && isTextual(newKind) && isTextual(tab.kind))) {
@@ -491,12 +549,7 @@ async function saveTabNow(id: string, opts: { as?: boolean; explicit?: boolean }
     // Engines adopt what was written as their baseline (and stay dirty themselves if the content
     // has changed since); stillDirty lets engines that cannot compare (Office) keep their state.
     handle.markSaved?.({ stillDirty });
-    // Other tabs showing the same file (for example a CSV also open as text) must not keep stale content.
-    for (const t of getState().tabs) {
-      if (t.id === id || !t.path || !samePath(t.path, path)) continue;
-      if (t.dirty) updateTab(t.id, { conflict: "changed" });
-      else void reloadFromDisk(t.id, false);
-    }
+    syncTabsAfterWrite(path, id);
     void addRecent(path, newKind);
     if (pathChanged) filesChanged();
     updateTitle();
@@ -515,6 +568,27 @@ async function saveTabNow(id: string, opts: { as?: boolean; explicit?: boolean }
     toast(`Could not save ${tab.name}: ${friendlyError(msg)}`, "error", { label: "Save a copy", run: () => void saveTab(id, { as: true }) });
     return false;
   }
+}
+
+/** Other tabs showing a file that was just written (for example a CSV also open as text) must not
+ *  keep stale content: unchanged ones reload it, ones with unsaved edits are told of the conflict. */
+function syncTabsAfterWrite(path: string, exceptId: string) {
+  for (const t of getState().tabs) {
+    if (t.id === exceptId || !t.path || !samePath(t.path, path)) continue;
+    if (t.dirty) updateTab(t.id, { conflict: "changed" });
+    else void reloadFromDisk(t.id, false);
+  }
+}
+
+/** Writes a document to its file as every save does, for views that save something other than
+ *  their own tab's file (a side of a comparison): the previous content is kept in version history,
+ *  the app knows the write is its own, and other tabs on the file follow. */
+export async function writeDocument(path: string, bytes: Uint8Array, opts: { explicit: boolean; fromTab: string }): Promise<{ size: number; modified: number }> {
+  const meta = await platform.writeFile(path, bytes, { snapshot: wantSnapshot(path, opts.explicit) });
+  knownMeta.set(metaKey(path), { size: meta.size, modified: meta.modified });
+  syncTabsAfterWrite(path, opts.fromTab);
+  void addRecent(path, kindFromName(path));
+  return { size: meta.size, modified: meta.modified };
 }
 
 /** Operating-system error codes in plain words. */
@@ -578,11 +652,15 @@ async function writeRecovery(id: string, fresh = false) {
   // A save is writing this document right now; take the copy afterwards only if it is still unsaved.
   if (tab.saveState === "saving" && !fresh) return scheduleRecovery(id, 1500);
   try {
-    const bytes = await handle.serialize({ fresh });
+    // A comparison's unsaved edits come back as unsaved edits of the file edited in it.
+    const compare = tab.kind === "compare" ? (await import("./compare")).recoveryCopy(id) : null;
+    if (tab.kind === "compare" && !compare) return;
+    const bytes = compare?.bytes ?? (await handle.serialize({ fresh }));
     // The tab may have been saved, cleaned or closed while serializing.
     const now = getState().tabs.find((t) => t.id === id);
     if (!now || !now.dirty || now.saveState === "saving") return;
-    await recoveryOp(id, () => platform.recoveryWrite(id, JSON.stringify({ path: now.path, name: now.name, kind: now.kind }), bytes));
+    const meta = compare?.meta ?? { path: now.path, name: now.name, kind: now.kind };
+    await recoveryOp(id, () => platform.recoveryWrite(id, JSON.stringify(meta), bytes));
   } catch {
     /* recovery is best effort */
   }
@@ -702,6 +780,7 @@ export async function closeTab(id: string, opts: { discard?: boolean } = {}): Pr
   clearTimeout(autoSaveTimers.get(id));
   clearTimeout(recoveryTimers.get(id));
   void clearRecovery(id);
+  if (tab.kind === "compare") void import("./compare").then((m) => m.forgetCompare(id));
   editGen.delete(id);
   handles.delete(id);
   tabBytes.delete(id);

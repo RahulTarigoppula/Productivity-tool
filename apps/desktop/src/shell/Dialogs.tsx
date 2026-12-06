@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useModalFocus, focusMain } from "./modalFocus";
-import { NotebookText, FileText, Sheet, FileSearch, FileType, FileSpreadsheet, Presentation, Printer } from "lucide-react";
+import { NotebookText, FileText, Sheet, FileSearch, FileType, FileSpreadsheet, Presentation, Printer, CircleAlert, CircleCheck } from "lucide-react";
 import { useStore, setState, activeTab, handles, toast, dismissToast, holdToasts, type Toast } from "../app/store";
 import { useAsk } from "../app/dialogs";
 import { updateSettings, newFile, newOfficeFile, pickAndOpen, suggestExportPath, exportTargetOk, explainError, openPath, handleExternalChange, addRecent } from "../app/actions";
@@ -29,7 +29,7 @@ export function ConfirmDialog() {
   if (!req) return null;
   return (
     <Overlay onClose={() => req.resolve(null)}>
-      <div className="dialog" role="alertdialog" aria-labelledby="ask-title" aria-describedby="ask-body">
+      <div className="app-dialog" role="alertdialog" aria-labelledby="ask-title" aria-describedby="ask-body">
         <h3 id="ask-title">{req.title}</h3>
         <p id="ask-body">{req.body}</p>
         <div className="acts">
@@ -99,7 +99,7 @@ function Settings() {
   );
   return (
     <Overlay onClose={closeDialog}>
-      <div className="dialog settings-dialog" role="dialog" aria-label="Settings">
+      <div className="app-dialog settings-dialog" role="dialog" aria-label="Settings">
         <h3>Settings</h3>
         <div className="settings-group">
           <div className="group-title">Appearance</div>
@@ -157,7 +157,7 @@ function NewFile() {
   ];
   return (
     <Overlay onClose={closeDialog}>
-      <div className="dialog new-dialog" role="dialog" aria-label="New file">
+      <div className="app-dialog new-dialog" role="dialog" aria-label="New file">
         <h3>Create</h3>
         <div className="create-grid" style={{ marginTop: 12 }}>
           {items.map((c, i) => (
@@ -181,12 +181,12 @@ function About() {
   const [licenses, setLicenses] = useState(false);
   return (
     <Overlay onClose={closeDialog}>
-      <div className="dialog" role="dialog" aria-label="About">
+      <div className="app-dialog" role="dialog" aria-label="About">
         <h3>Productivity 0.1</h3>
         <p>One calm app for notes, tables, PDFs, documents and code. Everything stays on this device: no account, no cloud, no tracking.</p>
         {licenses ? (
           <p className="help" style={{ lineHeight: 1.6 }}>
-            Built with open-source software: Tauri, React, CodeMirror, PDF.js, pdf-lib, docx-preview, JSZip, marked, DOMPurify, cmdk and Lucide icons. Word, Excel and PowerPoint editing, where installed, uses the Euro-Office editors, based on ONLYOFFICE (AGPL-3.0); their source and licence come with the app.
+            Built with open-source software: Tauri, React, CodeMirror, PDF.js, pdf-lib, docx-preview, JSZip, marked, DOMPurify, cmdk, fontkit and Lucide icons. PDFs are typeset with the Carlito and JetBrains Mono fonts (SIL Open Font License 1.1). Word, Excel and PowerPoint editing, where installed, uses the Euro-Office editors, based on ONLYOFFICE (AGPL-3.0); their source and licence come with the app.
           </p>
         ) : (
           <button className="btn subtle" style={{ paddingLeft: 0 }} onClick={() => setLicenses(true)}>Open-source licences</button>
@@ -265,7 +265,7 @@ function Export() {
       setBusy(null);
     }
   };
-  const printable = tab.kind !== "binary" && tab.kind !== "media" && tab.kind !== "archive";
+  const printable = tab.kind !== "binary" && tab.kind !== "media" && tab.kind !== "archive" && tab.kind !== "compare";
   const row = (key: string, ext: string, title: string, sub: string | null, quality: keyof typeof QUALITY_LABEL, onRun: () => void) => (
     <button key={key} type="button" className={`export-row ${busy && busy !== key ? "unavailable" : ""}`} disabled={!!busy && busy !== key} onClick={() => !busy && onRun()}>
       <span className={`fmt-badge fmt-${ext}`} aria-hidden={ext === "print" || undefined}>{ext === "print" ? <Printer size={15} /> : ext}</span>
@@ -297,7 +297,7 @@ function Export() {
   const anyTextOnly = top.some((x) => x.quality === "text") || more.some((x) => x.quality === "text") || engineFormats.some((f) => f.ext === "txt" || f.ext === "csv");
   return (
     <Overlay onClose={closeDialog}>
-      <div className="dialog export-dialog" role="dialog" aria-label="Export">
+      <div className="app-dialog export-dialog" role="dialog" aria-label="Export">
         <h3>Export</h3>
         <p className="dialog-sub">
           <span className="file-chip">{tab.name}</span> stays as it is; a new file is written.
@@ -326,6 +326,7 @@ function Export() {
 
 /** What each format made by the Office editor keeps, where "full layout" would not be true. */
 const ENGINE_NOTE: Record<string, string> = {
+  diff: "The changes as a unified diff, for code review and version control tools",
   csv: "Values of the first sheet only",
   txt: "The words only",
   odt: "For LibreOffice and other OpenDocument programs",
@@ -381,6 +382,7 @@ export function Toasts() {
       .filter((t) => (t.tone === "error") === (tone === "error"))
       .map((t) => (
         <div key={t.id} className={`toast ${t.tone}`}>
+          {t.tone === "error" ? <CircleAlert className="toast-icon" aria-hidden /> : <CircleCheck className="toast-icon" aria-hidden />}
           <span className="msg">{t.text}</span>
           {t.action && <button type="button" onClick={() => close(t, t.action!.run)}>{t.action.label}</button>}
           <button type="button" className="toast-close" aria-label="Dismiss" onClick={() => close(t)}>×</button>

@@ -6,7 +6,7 @@ import {
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import { ErrorState } from "../../shell/ErrorState";
 import type { EngineHost, OutlineItem, Command, ToolbarItem } from "../../app/editor-api";
-import { loadPdfjs, loadViewer, type Viewer, type Bus } from "./pdfjs";
+import { loadPdfjs, loadViewer, sharedWorker, type Viewer, type Bus } from "./pdfjs";
 import { rotatePages, deletePages, reorderPages, extractPages, insertPdf, placeImage, movedOrder, shiftedOrder } from "./pageTools";
 import { captureView, restoreView, type PdfView, type PageMap } from "./view";
 import { Thumbnails } from "./Thumbnails";
@@ -34,7 +34,9 @@ interface Entry {
 }
 /** Puts the view in place once a reloaded document has its pages. */
 type Place = (v: Viewer, c: HTMLElement) => void;
-const fitWidth: Place = (v) => void (v.currentScaleValue = "page-width");
+// Opens filling the width, but never larger than 125% (PDF.js "auto"): on a wide window the page
+// keeps a comfortable reading size with room around it, like paper on a desk.
+const fitWidth: Place = (v) => void (v.currentScaleValue = "auto");
 
 // On phone-width windows the page list has no room beside the pages: it opens over them when asked for.
 const NARROW = "(max-width: 599px)";
@@ -106,7 +108,8 @@ export default function PdfEngine({ host }: { host: EngineHost }) {
 
   const openDoc = useCallback(async (bytes: Uint8Array, place: Place = fitWidth) => {
     const pdfjs = await loadPdfjs();
-    const V = await loadViewer();
+    // The viewer code and the shared worker load side by side.
+    const [V] = await Promise.all([loadViewer(), sharedWorker().catch(() => null)]);
     if (!viewer.current) {
       const eventBus = new V.EventBus();
       const linkService = new V.PDFLinkService({ eventBus });
@@ -217,7 +220,7 @@ export default function PdfEngine({ host }: { host: EngineHost }) {
   useEffect(() => {
     // First open: back where the person was last session (page and zoom), else the top at page width.
     const vs = host.viewState as { page?: unknown; scale?: unknown } | undefined;
-    const zoom = typeof vs?.scale === "string" && (PRESETS.includes(vs.scale) || Number(vs.scale) > 0) ? vs.scale : "page-width";
+    const zoom = typeof vs?.scale === "string" && (PRESETS.includes(vs.scale) || Number(vs.scale) > 0) ? vs.scale : "auto";
     const page = typeof vs?.page === "number" ? vs.page : 1;
     openDoc(bytesRef.current, (v) => {
       // The page first, so that a "fit" zoom is measured on it.
@@ -242,6 +245,9 @@ export default function PdfEngine({ host }: { host: EngineHost }) {
     const focusLeft = (e: FocusEvent) => !c.contains(e.relatedTarget as Node | null) && c.classList.remove("by-pointer");
     c.addEventListener("pointerdown", byPointer, true);
     c.addEventListener("focusout", focusLeft);
+    // The app focusing the PDF by itself (after opening it) shows no ring; the first key shows it.
+    const byKey = (e: KeyboardEvent) => !["Shift", "Control", "Alt", "Meta"].includes(e.key) && c.classList.remove("by-pointer");
+    c.addEventListener("keydown", byKey, true);
     // Re-fit and re-render when the view becomes visible again or the window is resized
     // (PDF.js measures the container, which has no size while its tab is hidden).
     let lastW = 0;
@@ -260,6 +266,7 @@ export default function PdfEngine({ host }: { host: EngineHost }) {
       c.removeEventListener("click", onClick, true);
       c.removeEventListener("pointerdown", byPointer, true);
       c.removeEventListener("focusout", focusLeft);
+      c.removeEventListener("keydown", byKey, true);
       loadAbort.current?.abort();
       // Closing the tab must free the pages: PDF.js keeps every text layer in a static list, and its
       // editor listens on the window, until the viewer lets go of the document. If it is still reading
@@ -673,7 +680,10 @@ export default function PdfEngine({ host }: { host: EngineHost }) {
           host.changed();
         }
       },
-      focus: () => containerRef.current?.focus(),
+      focus: () => {
+        containerRef.current?.classList.add("by-pointer");
+        containerRef.current?.focus();
+      },
       find: () => setFind((f) => ({ ...f, open: true })),
       zoom: (d) => {
         const v = viewer.current;

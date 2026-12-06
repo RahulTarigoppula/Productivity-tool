@@ -33,11 +33,14 @@ The app is one window with tabs. Four things are always there: **tabs** at the t
 ### Start and create
 1. Open the app → the **home screen**: a search box for recent files, **Create** cards (Note, Text or code, Table, and Document/Spreadsheet/Presentation in the installed app), **Open a file**, **Open a folder**, and **Recent**.
 2. Choose **Note** → type. Formatting appears as you write (`# ` heading, `**bold**`, `- ` list, `- [ ] ` task, tables).
-3. **Ctrl+S** the first time asks where to save. After that, text, notes, code and tables **save themselves** a moment after you stop typing (status bar: *Edited → Saving… → Saved*). PDFs and Office files save with **Ctrl+S**.
+3. Also on the home screen: **Today's note** (Ctrl+Alt+D, a dated note in `Daily/`), **To-do list** and **Sticky note**.
+4. **Ctrl+S** the first time asks where to save. After that, text, notes, code and tables **save themselves** a moment after you stop typing (status bar: *Edited → Saving… → Saved*). PDFs and Office files save with **Ctrl+S**.
 
 ### Open
 - **Ctrl+O**, drag files onto the window, double-click a file in Windows Explorer ("Open with"), or pick one from **Recent** / **Ctrl+K**.
-- **Open a folder** (home screen or sidebar) to browse every file in it; **Ctrl+Shift+F** searches inside all of them.
+- **Open a folder** (home screen or sidebar) to browse every file in it; **Ctrl+Shift+F** searches inside all of them, including the text in Word, Excel, PowerPoint and PDF files (hits say where: *Paragraph 4*, *Budget!A2*, *Slide 1*, *Page 2*; a PDF opens at the page).
+- **Notes from other apps** open as editable notes: Google Keep (Takeout `.json` / `.html`, also straight from the Takeout ZIP), Evernote (`.enex`), Simplenote (`notes.json`) and Samsung Notes (`.sdocx`, typed text only). Saving makes a new `.md` next to the export; the export itself is never changed.
+- **Compare**: *Compare with…* (Ctrl+K or the tab menu), *Compare two files…*, or **Compare** next to an earlier version in version history: side by side, changes marked word by word, **F7 / Shift+F7** move between them, arrows copy a change across, either side can be edited and saved, and the differences export as a `.diff`.
 - Android: **Open a file** uses Android's own picker (Downloads, Drive, other storage). Files shared from other apps ("Open with", "Share") open as tabs; shared text becomes a new note.
 
 ### Work with tabs
@@ -51,6 +54,8 @@ The app is one window with tabs. Four things are always there: **tabs** at the t
 - Tables show as real tables; click one to edit its text. Code blocks show a small language label.
 - **Ctrl+click** a link to another file to open it (at a heading with `file.md#heading`). The sidebar's **Outline** lists headings.
 - Lists: **Enter** on an empty item ends the list (with a blank line, so the next text is its own paragraph). Tables: **Tab** / **Shift+Tab** move between cells and add a row at the end; **Enter** at the end of a row adds a row.
+- Type **/** at the start of a line for a menu of headings, lists, tasks, tables, quotes, code, dividers, links and today's date. Selecting text with the mouse shows a small format bar.
+- **Ctrl+Enter** ticks or unticks the task on the current line (a plain line becomes a task). `todo.txt` files get colours for priority, +project, @context and due:, and Ctrl+Enter marks a line done.
 - **Bold**/**Italic** with nothing selected format the word at the cursor. **Ctrl+F** finds, **Ctrl+H** finds and replaces.
 
 ### Tables (CSV)
@@ -71,6 +76,10 @@ The app is one window with tabs. Four things are always there: **tabs** at the t
 - Older and OpenDocument files open in the same editor: **.doc, .xls, .ppt** (their changes are saved as a new .docx/.xlsx/.pptx next to them; the original stays as it is) and **.odt, .ods, .odp, .rtf** (saved back in their own format).
 - Portable exe and Android: read-only preview with zoom and Export. The banner says how to edit.
 - **New** Document/Spreadsheet/Presentation from the home screen or Ctrl+K (installed app only).
+
+### Code and plain text
+- Any text file opens and saves (encoding, byte-order mark and line endings kept). 143 languages are coloured, about 150 more extensions are coloured like their nearest relative (Elixir, Zig, Svelte, Terraform, .csproj, .ini, .bat, …), files are also recognised by name (Dockerfile, Makefile, CMakeLists.txt, Gemfile, .bashrc) and by their first line (`#!`, `<?php`, `<!doctype html>`, JSON). Anything else opens as plain text. The language can be set from the status bar or Ctrl+K → `>lang`.
+- **Text tools** (toolbar or Ctrl+K → `>Text:`): sort, reverse, remove duplicate or empty lines, trim, join, number lines, change case, format/minify JSON, Base64 and URL encode/decode, tabs ↔ spaces. They work on the selection or the whole file and can be undone. An SVG picture's code can be edited (*Edit the SVG code*).
 
 ### Other files
 - **Audio and video** play in a tab (mp3, wav, m4a, flac, mp4, webm, …). **ZIP archives** list their files; open any of them in its own tab or save it on its own. Pictures open with zoom.
@@ -134,9 +143,9 @@ Note: a plain `cargo build --release` does not embed the interface (it points at
 
 | What | Command (in `apps/desktop`) | Count today |
 |---|---|---|
-| Unit tests | `pnpm test` | 146 |
-| Rust tests | `cd src-tauri && cargo test --release` | 22 |
-| End-to-end flows (browser build) | `pnpm build && pnpm preview --port 1420 &` then `APP_URL=http://localhost:1420/ pnpm e2e` | 87 |
+| Unit tests | `pnpm test` | 273 |
+| Rust tests | `cd src-tauri && cargo test --release` | 43 |
+| End-to-end flows (browser build) | `pnpm build && pnpm preview --port 1420 &` then `APP_URL=http://localhost:1420/ pnpm e2e` (`FLOWS=U-26` runs one) | 95 |
 | Office editing flows | `pnpm office-pack`, `node tests/office-server.mjs &`, then `OFFICE_URL=http://localhost:4180 pnpm e2e:office` (no trailing slash) | 15 |
 | Real-app self-test (Windows/Linux) | `PRODUCTIVITY_SELF_TEST=<folder with tests/corpus files> productivity.exe` → writes `selftest-report.json` there | 23 checks |
 | Real-app self-test (Android emulator) | `tests/android-smoke.sh <apk> <out-dir>` (needs USB debugging on) | 23 checks |
@@ -176,6 +185,7 @@ apps/desktop/
   src-tauri/
     src/lib.rs              commands (read/write/list/search/state/snapshots/recovery/watch), window, IPC guard
     src/files.rs store.rs   atomic writes, folder listing and search; versions, recovery, local log
+    src/doctext.rs          text inside Word/Excel/PowerPoint files for search (capped unzip, markup scan)
     src/office.rs           serves the Office pack on per-tab origins, bridge script, strict CSP
     src/uri.rs android.rs   Android documents (content://) and the document picker plugin bridge
     gen/android/            Android project (DocumentsPlugin.kt: picker, Open with, shared text)
@@ -199,8 +209,8 @@ Design and decisions: `docs/plans/` (vision, architecture, UX, roadmap), `docs/f
 | All | Not yet used on real hardware | Section 4 checklist |
 | Windows | Exe not code-signed; native Mica title bar; PDF → Word keeps text and structure but not page layout, pictures or table grids; language servers/terminal (light workbench) | W5–W6, convert pack |
 | Android | Office files are previews only; no folders; very old system WebViews may not draw PDF pages; a file shared for one visit (most chat and mail apps) cannot be reopened after a restart (file managers grant lasting access, which the app now keeps) | `docs/decisions/0003-android.md` |
-| Search | Folder search (Ctrl+Shift+F, Ctrl+K `#`) reads text files only, not the text inside Word, Excel, PowerPoint or PDF files | next round |
-| Export | A note's quick "PDF" export (under More formats) uses the built-in PDF fonts: Western European text only, and list markers are not drawn; *Print, or save as a PDF* keeps everything | next round |
-| Tables | A CSV takes about 17 times its size in memory (a 13 MB, 200,000-row file about 230 MB) | next round |
+| Search | Folder search reads text files, and the text inside Word, Excel and PowerPoint files (natively) and PDFs (PDF.js in the interface, remembered until the file changes). Limits: the first 300 PDFs of a folder, each up to 64 MB and 500 pages; Office files up to 100 MB that unpack to at most 50 MB. Not searched: scanned PDFs without a text layer, older .doc/.xls/.ppt and OpenDocument files. An Office hit opens the file at its start, not at the paragraph, cell or slide | next round |
+| Notes | Microsoft Sticky Notes is not read: Windows keeps recent notes in a second database file (`plum.sqlite-wal`) until it merges them, so reading the main file alone could silently miss notes. Samsung Notes: typed text only (no formatting, handwriting or pictures), tried only on sample files so far. Evernote pictures and attachments are left out (the notice says so) | next round |
+| Export | Direct PDF export embeds Latin, Greek and Cyrillic fonts; Chinese, Japanese, Korean, Arabic, Hebrew, Indian scripts and Thai use the Office pack's fonts, so without the pack (portable exe, Android) they show as boxes; right-to-left text is ordered word by word (no full bidirectional layout); pictures referenced from files appear as their description | next round |
 | Office | The core pack has one compact font per writing system (Chinese/Japanese, Korean, Indian scripts, Arabic, Hebrew, Khmer, Sinhala, Ethiopic, Myanmar, Mongolian; Thai through FreeSerif), so documents in those scripts read correctly but in a substitute typeface (`--fonts=all` adds the full set); Tibetan needs `--fonts=all`; release-candidate editors pinned | `docs/decisions/0002-office-engine.md` |
 | Next phase | Phase 3: macOS and iOS; Release 4: sync across devices | `docs/plans/03-roadmap.md`, `12-platforms-and-mobile.md`, `11-sync-and-continuity.md` |

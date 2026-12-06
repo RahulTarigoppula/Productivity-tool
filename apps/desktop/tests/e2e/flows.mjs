@@ -18,6 +18,8 @@ let page;
 const errors = [];
 
 async function check(id, name, fn) {
+  // FLOWS=U-26,F-03 runs only those (for working on one); by default all run.
+  if (process.env.FLOWS && !process.env.FLOWS.split(",").includes(id)) return;
   try {
     await fn();
     results.push({ id, name, ok: true });
@@ -302,6 +304,24 @@ const activeTab = async () => { const s = await appState(); return s.tabs.find((
     await waitFor(async () => (await fsText("/work/data.json")) !== null, 4000, "json written");
     const json = JSON.parse(await fsText("/work/data.json"));
     assert(json[0].id === "00012" && json[0].name === "Smith, J", "json content");
+  });
+
+  await check("F-15c", "export a note straight to a typeset PDF: list numbers and every script come through", async () => {
+    const md = "# Trip plan\n\n1. Book the train\n2. Pack\n   - [x] passport\n\n| Day | City |\n|---|---|\n| 1 | Αθήνα |\n\nΓειά σου, Привет.\n";
+    await page.evaluate((t) => window.__fs.write("/work/trip.md", new TextEncoder().encode(t)), md);
+    await open("/work/trip.md");
+    await page.evaluate(() => window.__fs.queueSave("/work/trip.pdf"));
+    await page.keyboard.press("Control+e");
+    await page.locator(".export-row", { has: page.locator(".t", { hasText: /^PDF$/ }) }).click();
+    await waitFor(async () => (await fsRead("/work/trip.pdf")) !== null, 15000, "pdf written");
+    const bytes = await fsRead("/work/trip.pdf");
+    assert(Buffer.from(bytes.slice(0, 5)).toString("latin1") === "%PDF-", "not a PDF");
+    await open("/work/trip.pdf");
+    const layer = page.locator(".pdfViewer .textLayer:visible").first();
+    await waitFor(async () => (await layer.innerText().catch(() => "")).includes("Trip plan"), 8000, "text layer");
+    const text = (await layer.innerText()).replace(/\s+/g, " ");
+    for (const s of ["Trip plan", "1.", "Book the train", "2.", "passport", "Αθήνα", "Γειά σου", "Привет"]) assert(text.includes(s), `missing ${s} in ${JSON.stringify(text.slice(0, 200))}`);
+    assert(!text.includes("?"), "characters replaced by ?");
   });
 
   await check("F-39", "unsaved work is written to recovery storage", async () => {
@@ -914,6 +934,86 @@ const activeTab = async () => { const s = await appState(); return s.tabs.find((
     await page.keyboard.type("!");
     await page.keyboard.press("Control+s");
     await waitFor(async () => (await state.textContent()).includes("Saved"), 4000, '"Saved" after a save');
+  });
+
+  await check("U-21", "notes: \"/\" inserts blocks and a format bar appears over selected text; tables: New row and Add column", async () => {
+    const pane = "section.doc-pane:not([hidden])";
+    await page.keyboard.press("Control+n");
+    await waitFor(async () => (await activeTab())?.kind === "markdown", 3000, "new note");
+    await page.locator(`${pane} .cm-content`).click();
+    await page.keyboard.type("Plan");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("/");
+    await waitFor(() => page.locator(".cm-tooltip-autocomplete").isVisible(), 3000, "the / menu");
+    await page.keyboard.type("task");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Book the room");
+    // In a sentence, "/" is just a character.
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("and/or");
+    assert(!(await page.locator(".cm-tooltip-autocomplete").count()), "the / menu opened inside a word");
+    const text = await page.evaluate(() => window.__app.handles.get(window.__app.getState().activeId).getText());
+    assert(text.includes("- [ ] Book the room") && text.includes("and/or"), `unexpected note: ${JSON.stringify(text)}`);
+    // Select a word with the mouse: the format bar offers Bold.
+    const line = page.locator(`${pane} .cm-line`, { hasText: "Book the room" });
+    const b = await line.boundingBox();
+    await page.mouse.dblclick(b.x + b.width - 20, b.y + b.height / 2);
+    await waitFor(() => page.locator(".cm-selection-bar").isVisible(), 3000, "format bar");
+    await page.locator(".cm-selection-bar button.b").click();
+    const bolded = await page.evaluate(() => window.__app.handles.get(window.__app.getState().activeId).getText());
+    assert(/\*\*room\*\*/.test(bolded), `not bolded: ${JSON.stringify(bolded)}`);
+    await page.evaluate(() => { const s = window.__app.getState(); window.__app.closeTab(s.activeId, { discard: true }); });
+
+    await page.evaluate(() => window.__fs.write("/work/u21.csv", "Item,Qty\nApples,3\n"));
+    await open("/work/u21.csv");
+    await page.waitForSelector(`${pane} [role="grid"]`);
+    await page.locator(`${pane} .csv-add-row`).click();
+    await page.keyboard.type("Pears");
+    await page.keyboard.press("Enter");
+    await page.locator(`${pane} .csv-add-col`).click();
+    await page.keyboard.press("Control+s");
+    await waitFor(async () => /Pears/.test((await page.evaluate(() => window.__fs.readText("/work/u21.csv"))) ?? ""), 4000, "saved");
+    const csv = await page.evaluate(() => window.__fs.readText("/work/u21.csv"));
+    assert(/^Item,Qty,Column 3\r?\nApples,3,\r?\nPears,,/m.test(csv), `unexpected table: ${JSON.stringify(csv)}`);
+  });
+
+  await check("U-22", "text tools sort lines and format JSON; Today's note opens in Daily/; a table offers the spreadsheet editor", async () => {
+    const pane = "section.doc-pane:not([hidden])";
+    await page.evaluate(() => { window.__fs.write("/work/u22.txt", "pear\napple\npear\nbanana\n"); window.__fs.write("/work/u22.json", '{"b":[1,2],"a":"x"}'); });
+    await open("/work/u22.txt");
+    await page.waitForSelector(`${pane} .cm-content`);
+    const tool = async (title) => {
+      await page.keyboard.press("Control+k");
+      await page.locator("[cmdk-input]").fill(`>${title}`);
+      await page.locator("[cmdk-item]", { hasText: title }).first().click();
+    };
+    await tool("Text: Sort lines A to Z");
+    await tool("Text: Remove duplicate lines");
+    const text = await page.evaluate(() => window.__app.handles.get(window.__app.getState().activeId).getText());
+    assert(text === "apple\nbanana\npear\n", `unexpected: ${JSON.stringify(text)}`);
+    await page.keyboard.press("Control+z");
+    await waitFor(async () => (await page.evaluate(() => window.__app.handles.get(window.__app.getState().activeId).getText())).includes("pear\npear"), 2000, "undo");
+    await open("/work/u22.json");
+    await page.waitForSelector(`${pane} .cm-content`);
+    await page.locator(".toolbar button", { hasText: "Text tools" }).click();
+    await page.locator("[cmdk-input]").fill(">Text: Format JSON");
+    await page.locator("[cmdk-item]", { hasText: "Format JSON" }).first().click();
+    const json = await page.evaluate(() => window.__app.handles.get(window.__app.getState().activeId).getText());
+    assert(json.startsWith('{\n  "b": [\n    1,'), `not formatted: ${JSON.stringify(json)}`);
+
+    await page.evaluate(() => window.__app.openFolder("/work"));
+    await page.keyboard.press("Control+Alt+d");
+    const d = new Date();
+    const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    await waitFor(async () => (await activeTab())?.name === `${iso}.md`, 4000, "today's note");
+    assert((await page.evaluate((p) => window.__fs.readText(p), `/work/Daily/${iso}.md`)).includes("## Tasks"), "today's note not made in Daily/");
+
+    await page.evaluate(() => window.__fs.write("/work/u22.csv", "a,b\n1,2\n"));
+    await open("/work/u22.csv");
+    await page.waitForSelector(`${pane} [role="grid"]`);
+    await page.locator(".toolbar button", { hasText: "Spreadsheet" }).click();
+    // The browser test build has no Office editor: it says how to get one instead of failing silently.
+    await waitFor(() => page.locator(".toast", { hasText: "spreadsheet editor is part of the full version" }).isVisible(), 4000, "explanation");
   });
 
   await check("F-34", "dark theme applies", async () => {
@@ -1580,7 +1680,7 @@ const activeTab = async () => { const s = await appState(); return s.tabs.find((
       const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
       const out = {};
       for (const b of document.querySelectorAll(".fmt-badge")) { const c = getComputedStyle(b); out[`badge ${b.textContent}`] = ratio(c.color, c.backgroundColor); }
-      const surface = getComputedStyle(document.querySelector(".dialog")).backgroundColor;
+      const surface = getComputedStyle(document.querySelector(".app-dialog")).backgroundColor;
       const probe = document.createElement("i");
       document.body.append(probe);
       for (const v of ["--syn-comment", "--control-edge"]) { probe.style.color = `var(${v})`; out[v] = ratio(getComputedStyle(probe).color, surface); }
@@ -1740,7 +1840,52 @@ const activeTab = async () => { const s = await appState(); return s.tabs.find((
     assert(/Pears,4\r?\nPlums,/.test(csv), `Plums did not go into a new row: ${JSON.stringify(csv)}`);
   });
 
-  await check("A-15", "closing a large table gives its memory back (nothing keeps the closed document alive)", async () => {
+  await check("U-20", "folder search finds words inside Word, Excel, PowerPoint and PDF files, says where, and opens the right file (a PDF at the page)", async () => {
+    // The corpus files as they are (earlier flows edit the copies in /work).
+    for (const f of ["report.docx", "budget.xlsx", "deck.pptx", "sample.pdf", "notes.md"]) {
+      await page.evaluate(([p, b]) => window.__fs.write(p, new Uint8Array(b)), [`/u20/${f}`, Array.from(readFileSync(join(corpus, f)))]);
+    }
+    await page.evaluate(() => window.__app.openFolder("/u20"));
+    await page.getByRole("tab", { name: "Search" }).click();
+    const input = page.locator(".search-box input");
+    const hitIn = (file, place) => page.locator(".side-body > div").filter({ has: page.locator(".hit-file", { hasText: file }) }).locator(".hit", { hasText: place });
+    const cases = [
+      ["steadily", "report.docx", "Paragraph 4", "Revenue grew steadily."],
+      ["Rent", "budget.xlsx", "Budget!A2", "Rent"],
+      ["Roadmap", "deck.pptx", "Slide 1", "Roadmap"],
+      ["marigold2", "sample.pdf", "Page 2", "Searchable word: marigold2"],
+    ];
+    for (const [word, file, place, text] of cases) {
+      await input.fill(word);
+      const hit = hitIn(file, place);
+      await waitFor(() => hit.first().isVisible(), 10000, `"${word}" found in ${file} at ${place}`);
+      assert((await hit.first().innerText()).includes(text), `hit text: ${await hit.first().innerText()}`);
+      await hit.first().click();
+      await waitFor(async () => (await activeTab())?.name === file, 6000, `${file} opens`);
+    }
+    // The PDF opened at the page of the hit.
+    await waitFor(async () => (await activeTab())?.path === "/u20/sample.pdf", 2000, "the PDF from the searched folder");
+    await waitFor(async () => (await page.locator(".statusbar").innerText()).includes("Page 2 of 3"), 8000, "the PDF at page 2");
+    // Another word in the same PDF is found from memory, and a word that is nowhere finds nothing.
+    await page.getByRole("tab", { name: "Search" }).click();
+    await input.fill("marigold3");
+    await waitFor(() => hitIn("sample.pdf", "Page 3").first().isVisible(), 4000, "marigold3 on page 3");
+    await input.fill("zzqxnotthere");
+    await waitFor(() => page.getByText("No results.").isVisible(), 6000, "no results");
+    // The palette's # mode finds them too, and says where.
+    await page.keyboard.press("Control+k");
+    await page.locator("[cmdk-input]").fill("#marigold1");
+    const item = page.locator("[cmdk-item]", { hasText: "Searchable word: marigold1" });
+    await waitFor(() => item.first().isVisible(), 6000, "palette hit in the PDF");
+    assert((await item.first().innerText()).includes("Page 1"), `palette hint: ${await item.first().innerText()}`);
+    await page.locator("[cmdk-input]").fill("#Second sheet");
+    const cell = page.locator("[cmdk-item]", { hasText: "Notes!A1" });
+    await waitFor(() => cell.first().isVisible(), 6000, "palette hit in the workbook's second sheet");
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => window.__app.openFolder("/work"));
+  });
+
+  await check("A-15", "a large table opens in little memory, sorts and undoes, and closing it gives its memory back", async () => {
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Performance.enable");
     const heap = async () => {
@@ -1758,6 +1903,17 @@ const activeTab = async () => { const s = await appState(); return s.tabs.find((
       await open("/work/big.csv");
       await waitFor(() => page.locator("section.doc-pane:not([hidden]) .csv-cell").first().isVisible(), 20000, "the table");
       const opened = await heap();
+      // Unedited rows are positions in the file's text, not arrays of strings (this table took about 60 MB when they were).
+      assert(opened - before < 20, `the 200,000-row table (5.7 MB) takes ${(opened - before).toFixed(1)} MB`);
+      // Sorting reads every row's value once and keeps none of them.
+      const firstCell = () => page.locator("section.doc-pane:not([hidden]) .csv-cell").first().textContent();
+      await page.locator('[role="toolbar"] [aria-label="Sort Z to A by this column"]:visible').click();
+      await waitFor(async () => (await firstCell()) === "199999", 20000, "the sorted table");
+      const sorted = await heap();
+      assert(sorted - before < 25, `after sorting the table takes ${(sorted - before).toFixed(1)} MB`);
+      await page.locator("section.doc-pane:not([hidden]) .csv-scroll").focus();
+      await page.keyboard.press("Control+z");
+      await waitFor(async () => (await firstCell()) === "0", 4000, "the sort to be undone");
       // What used to keep it: the Details menu, the palette, and React's copies of the status bar and toolbar.
       await page.locator("#status-details").click();
       await page.keyboard.press("Escape");
@@ -1771,6 +1927,208 @@ const activeTab = async () => { const s = await appState(); return s.tabs.find((
     } finally {
       await cdp.detach();
     }
+  });
+
+  await check("U-23", "Compare with… shows two notes side by side: changes counted and marked, F7 moves between them, the right side is edited and saved to its file as it was encoded", async () => {
+    const pane = "section.doc-pane:not([hidden])";
+    const status = () => page.locator(".statusbar").innerText();
+    await page.evaluate(() => {
+      const a = "# Trip\n\nWe leave on Friday.\nPack the tent.\n\n- bread\n- cheese\n- apples\n\nCall before noon.\nBring cash.\n";
+      const b = "# Trip\n\nWe leave on Saturday.\nPack the tent.\n\n- bread\n- apples\n\nCall before noon.\nBring cash.\nPark at the gate.\n";
+      window.__fs.write("/work/cmp-a.md", a);
+      // The right-hand file is Windows-style (byte-order mark, CRLF): saving from the comparison keeps that.
+      window.__fs.write("/work/cmp-b.md", new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode(b.replace(/\n/g, "\r\n"))]));
+    });
+    await open("/work/cmp-b.md");
+    await open("/work/cmp-a.md");
+    await page.waitForSelector(`${pane} .cm-content`);
+    await page.keyboard.press("Control+k");
+    await page.keyboard.type(">Compare with");
+    await waitFor(() => page.locator("[cmdk-item]", { hasText: "Compare with…" }).first().isVisible(), 3000, "the command");
+    await page.keyboard.press("Enter");
+    await waitFor(async () => (await page.locator("[cmdk-input]").getAttribute("placeholder")) === "Compare cmp-a.md with…", 3000, "the file chooser");
+    await page.keyboard.type("cmp-b");
+    await waitFor(() => page.locator("[cmdk-item]", { hasText: "cmp-b.md" }).first().isVisible(), 3000, "cmp-b.md listed");
+    await page.keyboard.press("Enter");
+    await waitFor(async () => (await activeTab())?.name === "cmp-a.md ↔ cmp-b.md", 4000, "the comparison tab");
+    assert((await activeTab()).kind === "compare", "not a comparison tab");
+    await page.waitForSelector(`${pane} .cm-mergeView`);
+    // One changed line, one removed, one added.
+    await waitFor(async () => /Change 1 of 3/.test(await status()), 3000, "the change count");
+    assert((await status()).includes("1 added, 1 removed, 1 changed"), `breakdown: ${await status()}`);
+    assert((await page.locator(".statusbar [role=status]", { hasText: "of 3" }).count()) === 1, "the count is not announced");
+    // Marked on both sides, words inside lines too, and a hatched gap where a side has no lines.
+    assert((await page.locator(`${pane} .cm-merge-a .cm-changedLine`).count()) >= 2, "removed lines not marked on the left");
+    assert((await page.locator(`${pane} .cm-merge-b .cm-changedLine`).count()) >= 2, "added lines not marked on the right");
+    assert((await page.locator(`${pane} .cm-merge-b .cm-changedText`, { hasText: "Satur" }).count()) === 1, "the changed word is not marked");
+    assert((await page.locator(`${pane} .cm-mergeSpacer`).count()) >= 2, "no gap where lines are missing");
+    const tint = async (sel) => page.locator(sel).first().evaluate((el) => getComputedStyle(el).backgroundColor.match(/[\d.]+/g).map(Number));
+    const [ar, ag] = await tint(`${pane} .cm-merge-b .cm-changedLine`);
+    const [rr, rg] = await tint(`${pane} .cm-merge-a .cm-changedLine`);
+    assert(ag > ar && rr > rg, "added lines are not green or removed lines not red");
+    assert((await page.locator(`${pane} .compare-head.left .name`).innerText()).includes("cmp-a.md"), "left name");
+    assert((await page.locator(`${pane} .compare-head.right .name`).innerText()).includes("cmp-b.md"), "right name");
+
+    // Next and previous change, from the keyboard and the toolbar, round from the last to the first.
+    await page.keyboard.press("F7");
+    await waitFor(async () => /Change 2 of 3/.test(await status()), 2000, "F7 to change 2");
+    await page.getByRole("button", { name: "Next change" }).click();
+    await waitFor(async () => /Change 3 of 3/.test(await status()), 2000, "Next to change 3");
+    await page.keyboard.press("F7");
+    await waitFor(async () => /Change 1 of 3/.test(await status()), 2000, "F7 back to the first change");
+    await page.keyboard.press("Shift+F7");
+    await waitFor(async () => /Change 3 of 3/.test(await status()), 2000, "Shift+F7 to the last change");
+
+    // Edit the right side and save it to its file.
+    await page.locator(`${pane} .cm-merge-b .cm-line`, { hasText: "Pack the tent." }).click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" And the stove.");
+    await waitFor(async () => (await activeTab())?.dirty, 2000, "unsaved after editing");
+    // The differences follow the edit (the edited line joins the change above it).
+    await waitFor(() => page.locator(`${pane} .cm-merge-a .cm-changedLine`, { hasText: "Pack the tent." }).isVisible(), 2000, "the edited line marked");
+    await waitFor(async () => /Change 1 of 3/.test(await status()), 2000, "the status to follow the cursor and the edit");
+    assert(await page.locator(`${pane} .compare-head.right .dirty-dot`).isVisible(), "the edited side is not marked");
+    // Kept for recovery as unsaved changes of the edited file, until saved.
+    const recoveredFor = () => page.evaluate(async () => (await window.__app.platform.recoveryList()).filter((r) => JSON.parse(r.meta).path === "/work/cmp-b.md").length);
+    await waitFor(async () => (await recoveredFor()) === 1, 4000, "a recovery copy of the edit");
+    await page.keyboard.press("Control+s");
+    await waitFor(async () => (await fsText("/work/cmp-b.md"))?.includes("And the stove."), 3000, "the right file written");
+    const bytes = await fsRead("/work/cmp-b.md");
+    assert(bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf, "byte-order mark lost");
+    assert(!/[^\r]\n/.test(await fsText("/work/cmp-b.md")), "line endings changed");
+    await waitFor(async () => !(await activeTab())?.dirty, 2000, "saved");
+    await waitFor(async () => (await recoveredFor()) === 0, 2000, "the recovery copy to go once saved");
+    assert(!(await fsText("/work/cmp-a.md")).includes("stove"), "the left file was written");
+    // The tab of the same file shows the saved text.
+    const shown = await page.evaluate(() => { const t = window.__app.getState().tabs.find((x) => x.path === "/work/cmp-b.md"); return window.__app.handles.get(t.id)?.getText?.(); });
+    await waitFor(async () => (await page.evaluate(() => { const t = window.__app.getState().tabs.find((x) => x.path === "/work/cmp-b.md"); return window.__app.handles.get(t.id)?.getText?.() ?? ""; })).includes("And the stove."), 3000, `the open cmp-b.md tab to reload (${JSON.stringify(shown)})`);
+    // Saved through the normal save path: the earlier content is in version history.
+    const versions = await page.evaluate(() => window.__app.platform.snapshotList("/work/cmp-b.md"));
+    assert(versions.length >= 1, "no version kept before writing");
+
+    // Light and dark, for review.
+    await page.locator(`${pane} .cm-merge-b .cm-line`, { hasText: "Saturday" }).click();
+    await page.screenshot({ path: join(shots, "compare-light.png") });
+    await page.evaluate(() => window.__app.updateSettings({ theme: "dark" }));
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: join(shots, "compare-dark.png") });
+    await page.evaluate(() => window.__app.updateSettings({ theme: "light" }));
+
+    // The differences can be exported as a unified diff.
+    await page.evaluate(() => window.__fs.queueSave("/work/cmp.diff"));
+    await page.keyboard.press("Control+e");
+    await page.locator(".export-row", { hasText: "Differences (.diff)" }).click();
+    await waitFor(async () => (await fsText("/work/cmp.diff")) !== null, 3000, "the diff written");
+    const d = await fsText("/work/cmp.diff");
+    assert(d.startsWith("--- /work/cmp-a.md\n+++ /work/cmp-b.md\n@@ ") && d.includes("-We leave on Friday.") && d.includes("+We leave on Saturday."), `diff: ${d.slice(0, 200)}`);
+
+    await page.keyboard.press("Control+w");
+    await waitFor(async () => (await activeTab())?.kind !== "compare", 2000, "the comparison to close");
+  });
+
+  await check("U-24", "a note is compared with an earlier version from version history; a change is copied across and saved", async () => {
+    const pane = "section.doc-pane:not([hidden])";
+    const status = () => page.locator(".statusbar").innerText();
+    await page.evaluate(() => window.__fs.write("/work/cmp-v.md", "# Plan\n\nMeet at nine.\nBring maps.\n"));
+    await open("/work/cmp-v.md");
+    await page.locator(`${pane} .cm-line`, { hasText: "Meet at nine." }).click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type(" thirty.");
+    await page.keyboard.press("Control+s");
+    await waitFor(async () => (await fsText("/work/cmp-v.md"))?.includes("nine thirty."), 3000, "saved");
+    await page.locator(".save-state").click();
+    const compareBtn = page.getByRole("button", { name: /^Compare the version from/ }).first();
+    await waitFor(() => compareBtn.isVisible(), 3000, "the Compare button in version history");
+    await compareBtn.click();
+    await waitFor(async () => (await activeTab())?.kind === "compare", 4000, "the comparison");
+    const name = (await activeTab()).name;
+    assert(/^cmp-v\.md \(.+\) ↔ cmp-v\.md$/.test(name), `tab name: ${name}`);
+    await waitFor(async () => /Change 1 of 1/.test(await status()), 3000, "one change");
+    assert(await page.locator(`${pane} .compare-head.left .ro`).isVisible(), "the earlier version is not shown as read-only");
+    assert((await page.locator(`${pane} .cm-merge-a .cm-content`).getAttribute("aria-readonly")) === "true", "the earlier version can be edited");
+    await page.screenshot({ path: join(shots, "compare-version.png") });
+    // Copy the earlier wording back into the current text, then save.
+    await page.locator(`${pane} .compare-revert`).first().click();
+    await waitFor(async () => /No differences/.test(await status()), 2000, "no differences after copying the change");
+    assert(await page.locator(`${pane} .compare-same`).isVisible(), "no note that the texts are the same");
+    await page.keyboard.press("Control+s");
+    await waitFor(async () => (await fsText("/work/cmp-v.md")) === "# Plan\n\nMeet at nine.\nBring maps.\n", 3000, "the earlier wording saved");
+    await page.locator(".side.right [title='Close panel']").click();
+    await page.keyboard.press("Control+w");
+  });
+
+  await check("U-25", "Compare two files… and the tab menu's Compare with…; files over 5 MB are refused with a reason", async () => {
+    await page.evaluate(() => window.__fs.queuePick(["/work/cmp-b.md", "/work/cmp-a.md"]));
+    await page.keyboard.press("Control+k");
+    await page.keyboard.type(">Compare two files");
+    await waitFor(() => page.locator("[cmdk-item]", { hasText: "Compare two files…" }).first().isVisible(), 3000, "the command");
+    await page.keyboard.press("Enter");
+    await waitFor(async () => (await activeTab())?.name === "cmp-b.md ↔ cmp-a.md", 4000, "the comparison of the two chosen files");
+    await page.keyboard.press("Control+w");
+    await open("/work/cmp-a.md");
+    const tab = page.locator(".tab.active");
+    await tab.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Compare with…" }).click();
+    await waitFor(async () => (await page.locator("[cmdk-input]").getAttribute("placeholder")) === "Compare cmp-a.md with…", 3000, "the file chooser");
+    await page.evaluate(() => window.__fs.write("/work/huge.txt", new Uint8Array(6 * 1024 * 1024).fill(97)));
+    await page.evaluate(() => window.__fs.queuePick(["/work/huge.txt"]));
+    await page.locator("[cmdk-item]", { hasText: "Choose a file…" }).click();
+    await waitFor(() => page.locator(".toast", { hasText: "up to 5.0 MB" }).isVisible(), 3000, "the size refusal");
+    assert((await activeTab())?.kind !== "compare", "a comparison opened anyway");
+  });
+
+  await check("U-26", "note exports open as notes (Google Keep, Evernote), saving makes a new .md and keeps the export; ordinary JSON stays code; todo.txt and to-do lists tick off with Ctrl+Enter; code is recognised by file name", async () => {
+    const pane = "section.doc-pane:not([hidden])";
+    const active = () => page.evaluate(() => { const s = window.__app.getState(); return s.tabs.find((t) => t.id === s.activeId); });
+    const textOf = () => page.evaluate(() => window.__app.handles.get(window.__app.getState().activeId)?.getText() ?? "");
+    const keep = JSON.stringify({ title: "Weekend groceries", textContent: "", listContent: [{ text: "Oat milk", isChecked: false }, { text: "Eggs", isChecked: true }, { text: "<script>alert(1)</script>", isChecked: false }], labels: [{ name: "Home" }], isPinned: true, isTrashed: false, isArchived: false, userEditedTimestampUsec: 1733400000000000, createdTimestampUsec: 1733300000000000 });
+    const enex = '<?xml version="1.0" encoding="UTF-8"?><en-export><note><title>Kickoff</title><content><![CDATA[<en-note><div>Agenda</div><div><en-todo checked="true"/>Book room</div></en-note>]]></content><tag>work</tag></note><note><title>Reading list</title><content><![CDATA[<en-note><ul><li>Dune</li></ul></en-note>]]></content></note></en-export>';
+    await page.evaluate(([keep, enex]) => {
+      window.__fs.write("/work/Groceries.json", keep);
+      window.__fs.write("/work/package.json", JSON.stringify({ name: "x", textContent: "y" }));
+      window.__fs.write("/work/Notes.enex", enex);
+      window.__fs.write("/work/todo.txt", "(A) Call Mom +Family @phone\nBuy stamps @errands\n");
+      window.__fs.write("/work/Dockerfile", "FROM alpine\n");
+    }, [keep, enex]);
+    await open("/work/Groceries.json");
+    await waitFor(async () => (await active())?.kind === "markdown", 4000, "the Keep note");
+    let t = await active();
+    assert(t.name === "Weekend groceries.md" || t.name === "Groceries.md", `name: ${t.name}`);
+    assert(!t.path, "a converted note must not point at the export");
+    await waitFor(async () => (await textOf()).includes("Eggs"), 4000, "the note's text");
+    const md = await textOf();
+    assert(md.includes("- [x] Eggs") && md.includes("#Home"), `converted: ${JSON.stringify(md)}`);
+    // The escape backslash is part of the Markdown, not shown while reading.
+    const shown = await page.locator(`${pane} .cm-content`).innerText();
+    assert(shown.includes("<script>alert(1)") && !shown.includes("\\<script"), `shown: ${JSON.stringify(shown)}`);
+    assert(await page.locator(`${pane}`).getByText("Google Keep").first().isVisible(), "notice");
+    await page.evaluate(() => window.__fs.queueSave && window.__fs.queueSave("/work/Groceries.md"));
+    await page.keyboard.press("Control+s");
+    await waitFor(() => page.evaluate(() => !!window.__fs.readText("/work/Groceries.md") || !!window.__fs.readText("/work/Weekend groceries.md")), 4000, "the saved note");
+    assert((await page.evaluate(() => window.__fs.readText("/work/Groceries.json"))) === keep, "the export was changed");
+    await open("/work/package.json");
+    await waitFor(async () => (await active())?.name === "package.json", 4000, "package.json");
+    assert((await active()).kind === "text", "ordinary JSON must stay code");
+    await open("/work/Notes.enex");
+    await waitFor(async () => (await active())?.kind === "markdown", 4000, "the Evernote note");
+    await waitFor(async () => (await textOf()).includes("Kickoff"), 4000, "the Evernote text");
+    const en = await textOf();
+    assert(en.includes("Kickoff") && en.includes("Reading list") && en.includes("- [x] Book room"), `enex: ${JSON.stringify(en)}`);
+    await open("/work/todo.txt");
+    await waitFor(async () => (await active())?.name === "todo.txt", 4000, "todo.txt");
+    await page.locator(`${pane} .cm-line`).nth(1).click();
+    await page.keyboard.press("Control+Enter");
+    await waitFor(async () => /\nx \d{4}-\d{2}-\d{2} Buy stamps/.test(await textOf()), 3000, "the task marked done");
+    await open("/work/Dockerfile");
+    await waitFor(async () => (await page.locator(".statusbar").innerText()).includes("Dockerfile"), 4000, "Dockerfile language");
+    await page.keyboard.press("Control+k");
+    await page.locator("[cmdk-input]").fill(">New to-do list");
+    await page.locator("[cmdk-item]", { hasText: "New to-do list" }).first().click();
+    await waitFor(async () => (await textOf())?.includes("- [ ] "), 4000, "the to-do list");
+    await page.keyboard.type("Milk");
+    await page.keyboard.press("Control+Enter");
+    await waitFor(async () => (await textOf()).includes("- [x] Milk"), 3000, "ticked with Ctrl+Enter");
   });
 
   // Screenshots of each engine for review.

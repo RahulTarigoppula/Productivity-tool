@@ -48,15 +48,17 @@ Download `Productivity_0.1.0_android.apk` from **Actions → Android build → p
 
 | From | To |
 |---|---|
-| Markdown | Web page, plain text, PDF (through the print dialog) |
+| Markdown | PDF (typeset in one step: headings, lists and tasks, tables, code, quotes, links, bookmarks and page numbers; or through the print dialog), web page, plain text |
 | Text | PDF, web page |
-| CSV / TSV | JSON, Markdown table, web page, TSV/CSV |
+| CSV / TSV | PDF (a bordered table, header row repeated on each page, landscape when wide), JSON, Markdown table, web page, TSV/CSV |
 | JSON | CSV |
 | PDF | PNG images (one per page), plain text |
 | PNG / JPG | PDF |
 | Excel | CSV (one file per sheet, values only) |
 | Word | Markdown (headings and paragraphs) |
 | PowerPoint | Markdown (slide text and notes) |
+
+PDFs embed only the characters they use from bundled open-licensed fonts (Carlito and JetBrains Mono: Latin, Greek and Cyrillic; `src/assets/fonts`, made by `scripts/make-pdf-fonts.py`). Chinese, Japanese, Korean, Arabic, Hebrew, Indic, Thai and emoji use the Office pack's fonts when it is installed (without it, as in the portable exe or on Android, they show as boxes); right-to-left text is ordered by word, without full bidirectional layout.
 
 Conversions run through a registry that finds multi-step routes and labels the result by its weakest step (`src/lib/convert.ts`).
 

@@ -165,18 +165,21 @@ pub const BRIDGE_JS: &str = r#"(function () {
     }
     if (d.type === 'office:set-unchanged') {
       for (var i = 0; i < window.frames.length; i++) { try { window.frames[i].postMessage(d, location.origin); } catch (x) {} }
-      if (window.editor && window.editor.SetUnchangedDocument) { window.editor.SetUnchangedDocument(); last = false; }
+      var u = api(); if (u && u.SetUnchangedDocument) { u.SetUnchangedDocument(); last = false; }
     }
   });
   // Relay from the outer editor page to the inner editor frame (same origin as this page).
   window.addEventListener('message', function (e) {
     if (e.origin !== location.origin) return;
     var d = e.data || {};
-    if (d.type === 'office:set-unchanged' && window.editor && window.editor.SetUnchangedDocument) { window.editor.SetUnchangedDocument(); last = false; }
+    var u2 = api(); if (d.type === 'office:set-unchanged' && u2 && u2.SetUnchangedDocument) { u2.SetUnchangedDocument(); last = false; }
   });
   var last = false, loaded = false;
+  // The Word and PowerPoint editors are window.editor; the spreadsheet editor is window.Asc.editor
+  // (without it, spreadsheets were only shown after the 20-second fallback, and edits went unseen).
+  function api() { return (window.editor && window.editor.isDocumentModified) ? window.editor : (window.Asc && window.Asc.editor) || null; }
   setInterval(function () {
-    var ed = window.editor;
+    var ed = api();
     if (!ed || !ed.isDocumentModified) return;
     if (!loaded && ed.isDocumentLoadComplete) { loaded = true; toApp({ type: 'office:loaded' }); }
     var now = !!ed.isDocumentModified();

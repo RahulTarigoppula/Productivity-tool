@@ -5,6 +5,7 @@
  *  left out (their alt text is kept). */
 import JSZip from "jszip";
 import { marked, type Token, type Tokens } from "marked";
+import { decodeEntities, stripHtml } from "./mdText";
 
 const esc = (s: string) =>
   s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!)
@@ -211,27 +212,6 @@ class DocBuilder {
     // Word needs a paragraph between a table and what follows.
     this.para("");
   }
-}
-
-const ENTITIES: Record<string, string> = {
-  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0", copy: "©", reg: "®", trade: "™",
-  hellip: "…", mdash: "—", ndash: "–", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”", laquo: "«",
-  raquo: "»", bull: "•", middot: "·", deg: "°", plusmn: "±", times: "×", divide: "÷", euro: "€",
-  pound: "£", yen: "¥", cent: "¢", sect: "§", para: "¶", larr: "←", rarr: "→", uarr: "↑", darr: "↓",
-};
-
-/** Named and numeric character references, as Markdown allows them in text. */
-function decodeEntities(s: string): string {
-  return s.replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|[a-z]+\d*);/gi, (all, e: string) => {
-    if (e[0] !== "#") return ENTITIES[e] ?? all;
-    const code = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
-    return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : "\ufffd";
-  });
-}
-
-/** The text of inline HTML: comments dropped whole, tags removed. */
-function stripHtml(s: string): string {
-  return decodeEntities(s.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/<[^>]*>/g, ""));
 }
 
 const STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>

@@ -1,16 +1,19 @@
 import { Command as Cmdk } from "cmdk";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { pushLayer, popLayer, focusMain } from "./modalFocus";
-import { Zap, Hash, CornerDownRight, FolderSearch, Keyboard } from "lucide-react";
+import { Zap, Hash, CornerDownRight, FolderSearch, Keyboard, FolderOpen } from "lucide-react";
 import { useStore, setState, getState, handles } from "../app/store";
 import { allCommands } from "../app/commands";
-import { activate, openPath, focusIfStranded, expectDocumentFocus } from "../app/actions";
+import { activate, openPath, focusIfStranded, expectDocumentFocus, isTextual } from "../app/actions";
+import { compareTabWith, pickAndCompareWith } from "../app/compare";
 import type { Command } from "../app/editor-api";
 import { rank, type Match } from "../lib/fuzzy";
-import { basename, dirname } from "../lib/paths";
+import { basename, dirname, samePath } from "../lib/paths";
 import { kindFromName } from "../lib/formats";
 import { platform, type SearchHit } from "../platform";
 import { KindIcon } from "./icons";
+import { hitTarget } from "../lib/docSearch";
+import { searchFolder } from "../app/folderSearch";
 
 /** Keys that are not commands, for the shortcuts list. */
 const KEY_HELP: Command[] = [
@@ -22,6 +25,12 @@ const KEY_HELP: Command[] = [
 
 /** A membership test for paths that matches as samePath does (drive-letter paths ignore case), built
  *  once so thousands of folder files can be checked on each key press. */
+/** The long list of "Language: …" commands shows only once someone types "lang…", so it never
+ *  crowds out everyday commands. */
+function listable(commands: Command[], term: string): Command[] {
+  return /^\s*lang/i.test(term) ? commands : commands.filter((c) => c.group !== "Language");
+}
+
 export function pathMatcher(paths: string[]): (p: string) => boolean {
   const n = (s: string) => s.replace(/\\/g, "/").replace(/\/+$/, "");
   const exact = new Set<string>();
@@ -48,12 +57,34 @@ function Hl({ text, match }: { text: string; match?: Match }) {
 
 let workspaceFiles: { root: string; files: string[] } | null = null;
 
+/** Commands used lately come first (most recent highest), remembered on this device. */
+const USED_KEY = "palette.used";
+let used: string[] = (() => {
+  try {
+    return JSON.parse(localStorage.getItem(USED_KEY) ?? "[]") as string[];
+  } catch {
+    return [];
+  }
+})();
+function noteUsed(id: string) {
+  used = [id, ...used.filter((x) => x !== id)].slice(0, 20);
+  try {
+    localStorage.setItem(USED_KEY, JSON.stringify(used));
+  } catch {
+    // Not remembered; nothing else depends on it.
+  }
+}
+const usedBoost = (c: { id: string }) => {
+  const i = used.indexOf(c.id);
+  return i < 0 ? 0 : 400 - i * 15;
+};
+
 function close() {
   setState({ palette: { open: false, query: "" } });
 }
 
 export function Palette() {
-  const { open, query: initial } = useStore((s) => s.palette);
+  const { open, query: initial, compareFrom } = useStore((s) => s.palette);
   const [q, setQ] = useState(initial);
   const [files, setFiles] = useState<string[]>([]);
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -75,10 +106,27 @@ export function Palette() {
     });
   }, [open, workspace]);
 
+  // Choosing a file to compare with and no folder is open: the files next to the tab's own are offered.
+  const [siblings, setSiblings] = useState<{ path: string; name: string }[]>([]);
+  const comparePath = compareFrom ? getState().tabs.find((t) => t.id === compareFrom)?.path ?? null : null;
+  useEffect(() => {
+    setSiblings([]);
+    if (!open || !comparePath || workspace) return;
+    let live = true;
+    void platform
+      .listDir(dirname(comparePath))
+      .then((es) => live && setSiblings(es.filter((e) => !e.isDir).map((e) => ({ path: e.path, name: e.name }))))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [open, comparePath, workspace]);
+
   // (Not deferred: Enter right after typing must choose from the list for what was typed.)
   const shownQ = q;
   const folderFiles = useMemo(() => files.map((path) => ({ path, name: basename(path) })), [files]);
-  const mode = shownQ.startsWith(">") ? ">" : shownQ.startsWith("@") ? "@" : shownQ.startsWith(":") ? ":" : shownQ.startsWith("#") ? "#" : shownQ.startsWith("?") ? "?" : "";
+  // Choosing a file to compare with: everything typed is the file's name.
+  const mode = compareFrom ? "" : shownQ.startsWith(">") ? ">" : shownQ.startsWith("@") ? "@" : shownQ.startsWith(":") ? ":" : shownQ.startsWith("#") ? "#" : shownQ.startsWith("?") ? "?" : "";
   const term = mode ? shownQ.slice(1).trim() : shownQ.trim();
 
   useEffect(() => {
@@ -86,10 +134,14 @@ export function Palette() {
       setHits([]);
       return;
     }
+    let cancel = () => {};
     const t = setTimeout(() => {
-      void platform.searchFolder(workspace, term, { caseSensitive: false, regex: false, wholeWord: false, maxHits: 200 }).then(setHits).catch(() => setHits([]));
+      cancel = searchFolder(workspace, term, { caseSensitive: false, regex: false, wholeWord: false, maxHits: 200 }, (u) => setHits(u.hits));
     }, 180);
-    return () => clearTimeout(t);
+    return () => {
+      clearTimeout(t);
+      cancel();
+    };
   }, [mode, term, workspace]);
 
   // React keeps its previous render, closures and all, so this render holds on to nothing that holds
@@ -184,13 +236,73 @@ export function Palette() {
     run(f);
   };
 
+  // The tab a file is being chosen for ("Compare with…").
+  const source = compareFrom ? s.tabs.find((t) => t.id === compareFrom) : undefined;
+
   let body: React.ReactNode;
-  if (mode === ">") {
-    const r = rank(commands, term, (c) => c.title, undefined, 80);
+  if (source) {
+    const isText = (p: string) => isTextual(kindFromName(p));
+    const tabs = rank(s.tabs.filter((t) => t.id !== source.id && isTextual(t.kind)), term, (t) => t.name, undefined, 20);
+    const openPaths = s.tabs.map((t) => t.path).filter(Boolean) as string[];
+    const listed = pathMatcher(openPaths);
+    const recent = rank(s.recent.filter((r) => !listed(r.path) && isText(r.path)), term, (r) => basename(r.path), (r) => Math.max(0, 60 - (Date.now() - r.opened) / 3.6e6), term ? 15 : 8);
+    const listedAll = pathMatcher([...openPaths, ...s.recent.map((r) => r.path)]);
+    // The open folder's files once something is typed (there may be thousands), or the files next
+    // to this one.
+    const pool = workspace ? (term ? folderFiles : []) : siblings;
+    const ws = rank(pool.filter((f) => isText(f.path)), term, (f) => f.name, undefined, 40)
+      .filter((r) => !listedAll(r.item.path) && !(source.path && samePath(r.item.path, source.path)))
+      .slice(0, 20);
+    const pick = (other: { tabId: string } | { path: string }) => runOpen(() => void compareTabWith(source.id, other));
+    body = (
+      <>
+        {tabs.length > 0 && (
+          <Cmdk.Group heading="Open files">
+            {tabs.map(({ item, match }) => (
+              <Cmdk.Item key={item.id} value={`tab-${item.id}`} onSelect={() => pick({ tabId: item.id })}>
+                <KindIcon kind={item.kind} name={item.name} className="" />
+                <span className="label"><Hl text={item.name} match={match} />{item.dirty ? " ●" : ""}</span>
+                <span className="hint">{item.path ? dirname(item.path) : "Unsaved"}</span>
+              </Cmdk.Item>
+            ))}
+          </Cmdk.Group>
+        )}
+        {recent.length > 0 && (
+          <Cmdk.Group heading="Recent">
+            {recent.map(({ item, match }) => (
+              <Cmdk.Item key={item.path} value={`r-${item.path}`} onSelect={() => pick({ path: item.path })}>
+                <KindIcon kind={item.kind} name={item.path} className="" />
+                <span className="label"><Hl text={basename(item.path)} match={match} /></span>
+                <span className="hint">{dirname(item.path)}</span>
+              </Cmdk.Item>
+            ))}
+          </Cmdk.Group>
+        )}
+        {ws.length > 0 && (
+          <Cmdk.Group heading={workspace ? "In this folder" : `Next to ${source.name}`}>
+            {ws.map(({ item, match }) => (
+              <Cmdk.Item key={item.path} value={`f-${item.path}`} onSelect={() => pick({ path: item.path })}>
+                <KindIcon kind={kindFromName(item.path)} name={item.path} className="" />
+                <span className="label"><Hl text={item.name} match={match} /></span>
+                <span className="hint">{dirname(item.path)}</span>
+              </Cmdk.Item>
+            ))}
+          </Cmdk.Group>
+        )}
+        <Cmdk.Group heading="Other">
+          <Cmdk.Item value="pick-file" onSelect={() => runOpen(() => void pickAndCompareWith(source.id))}>
+            <FolderOpen />
+            <span className="label">Choose a file…</span>
+          </Cmdk.Item>
+        </Cmdk.Group>
+      </>
+    );
+  } else if (mode === ">") {
+    const r = rank(listable(commands, term), term, (c) => c.title, usedBoost, 80);
     body = (
       <Cmdk.Group heading="Commands">
         {r.map(({ item, match }) => (
-          <Cmdk.Item key={item.id} value={item.id} onSelect={() => run(() => void item.run())}>
+          <Cmdk.Item key={item.id} value={item.id} onSelect={() => run(() => { noteUsed(item.id); void item.run(); })}>
             <Zap />
             <span className="label"><Hl text={item.title} match={match} /></span>
             {item.shortcut && <span className="kbd keys-only">{item.shortcut}</span>}
@@ -233,11 +345,11 @@ export function Palette() {
     ) : (
       [...byFile.entries()].slice(0, 40).map(([path, hs]) => (
         <Cmdk.Group key={path} heading={basename(path)}>
-          {hs.slice(0, 8).map((h) => (
-            <Cmdk.Item key={`${path}:${h.line}`} value={`${path}:${h.line}`} onSelect={() => runOpen(() => void openPath(path, { goTo: String(h.line) }))}>
+          {hs.slice(0, 8).map((h, i) => (
+            <Cmdk.Item key={`${path}:${i}`} value={`${path}:${i}`} onSelect={() => runOpen(() => void openPath(path, { goTo: hitTarget(h) }))}>
               <FolderSearch />
               <span className="label">{h.text.trim()}</span>
-              <span className="hint">line {h.line}</span>
+              <span className="hint">{h.loc ?? `line ${h.line}`}</span>
             </Cmdk.Item>
           ))}
         </Cmdk.Group>
@@ -250,7 +362,7 @@ export function Palette() {
     body = (
       <Cmdk.Group heading="Keyboard shortcuts">
         {r.map(({ item }) => (
-          <Cmdk.Item key={item.id} value={item.id} onSelect={() => run(() => void item.run())}>
+          <Cmdk.Item key={item.id} value={item.id} onSelect={() => run(() => { noteUsed(item.id); void item.run(); })}>
             <Keyboard />
             <span className="label">{item.title}</span>
             <span className="kbd keys-only">{item.shortcut}</span>
@@ -279,7 +391,7 @@ export function Palette() {
           .slice(0, 20)
           .map(({ item, match }) => ({ item: item.path, match }))
       : [];
-    const cmds = term ? rank(commands, term, (c) => c.title, undefined, 8) : [];
+    const cmds = term ? rank(listable(commands, term), term, (c) => c.title, usedBoost, 8) : [];
     body = (
       <>
         {tabs.length > 0 && (
@@ -318,7 +430,7 @@ export function Palette() {
         {cmds.length > 0 && (
           <Cmdk.Group heading="Commands">
             {cmds.map(({ item, match }) => (
-              <Cmdk.Item key={item.id} value={item.id} onSelect={() => run(() => void item.run())}>
+              <Cmdk.Item key={item.id} value={item.id} onSelect={() => run(() => { noteUsed(item.id); void item.run(); })}>
                 <Zap />
                 <span className="label"><Hl text={item.title} match={match} /></span>
                 {item.shortcut && <span className="kbd keys-only">{item.shortcut}</span>}
@@ -328,10 +440,14 @@ export function Palette() {
         )}
         {!term && (
           <Cmdk.Group heading="Suggestions">
-            {commands
-              .filter((c) => ["file.newMarkdown", "file.open", "file.openFolder", "file.export", "view.focus"].includes(c.id))
+            {[
+              // What was used lately first, then the everyday starting points.
+              ...used.map((id) => commands.find((c) => c.id === id)).filter((c): c is Command => !!c).slice(0, 3),
+              ...commands.filter((c) => ["file.newMarkdown", "file.open", "file.openFolder", "file.export", "view.focus"].includes(c.id) && !used.slice(0, 3).includes(c.id)),
+            ]
+              .slice(0, 6)
               .map((item) => (
-                <Cmdk.Item key={item.id} value={item.id} onSelect={() => run(() => void item.run())}>
+                <Cmdk.Item key={item.id} value={item.id} onSelect={() => run(() => { noteUsed(item.id); void item.run(); })}>
                   <Zap />
                   <span className="label">{item.title}</span>
                   {item.shortcut && <span className="kbd keys-only">{item.shortcut}</span>}
@@ -345,15 +461,17 @@ export function Palette() {
 
   return (
     <div className="overlay" ref={overlayRef} onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <Cmdk className="palette" role="dialog" aria-modal="true" aria-label="Search files and commands" shouldFilter={false} loop label="Search files and commands" onKeyDown={(e) => e.key === "Escape" && close()}>
-        <Cmdk.Input value={q} onValueChange={setQ} placeholder="Search files and commands" />
+      <Cmdk className="palette" role="dialog" aria-modal="true" aria-label={source ? `Compare ${source.name} with` : "Search files and commands"} shouldFilter={false} loop label={source ? `Compare ${source.name} with` : "Search files and commands"} onKeyDown={(e) => e.key === "Escape" && close()}>
+        <Cmdk.Input value={q} onValueChange={setQ} placeholder={source ? `Compare ${source.name} with…` : "Search files and commands"} />
         <Cmdk.List>
           {/* Folder search has its own messages. */}
           {mode !== "#" && <Cmdk.Empty>No matches.</Cmdk.Empty>}
           {body}
         </Cmdk.List>
         <div className="foot">
-          {mode ? (
+          {source ? (
+            <span>Choose the file to compare {source.name} with. It opens on the right.</span>
+          ) : mode ? (
             <span>
               {{ ">": "Commands", "#": "Searching inside the folder's files", ":": "Go to a line, page or row", "@": "Headings in this file", "?": "Keyboard shortcuts" }[mode]}
             </span>

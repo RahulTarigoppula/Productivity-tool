@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { useStore, setState, getState, handles, toast, type RightView } from "../app/store";
-import { openBytes, replaceContent } from "../app/actions";
+import { openBytes, replaceContent, isTextual } from "../app/actions";
+import { compareWithVersion } from "../app/compare";
 import { platform, type SnapshotInfo, type FileMeta } from "../platform";
 import { basename, dirname, extname, stem } from "../lib/paths";
 import { KIND_LABEL } from "../lib/formats";
@@ -18,6 +19,7 @@ function History() {
     if (tab?.path) void platform.snapshotList(tab.path).then(setList).catch(() => setList([]));
   }, [tab?.path, saveState]);
   if (!tab) return <div className="empty-note">Open a file to see its versions.</div>;
+  if (tab.kind === "compare") return <div className="empty-note">Each file in a comparison keeps its own versions. Open one of the files to see them.</div>;
   if (!tab.path) return <div className="empty-note">This file has not been saved yet. Versions are kept automatically once it has a place on disk.</div>;
   if (!list) return <div className="empty-note">Loading…</div>;
   if (!list.length) return <div className="empty-note">No earlier versions yet. Each time you save, the previous content is kept here — at most every few minutes while auto-saving.</div>;
@@ -50,6 +52,11 @@ function History() {
           <div className="meta">{timeAgo(s.created)} · {fmtSize(s.size)} · {s.reason === "original" ? "original, before this app first saved it" : s.reason}</div>
           <div className="acts">
             <button className="btn" onClick={() => void restore(s)} disabled={tab.kind !== getState().tabs.find((t) => t.id === tab.id)?.kind}>Restore</button>
+            {isTextual(tab.kind) && (
+              <button className="btn subtle" title="Show this version and the current text side by side" aria-label={`Compare the version from ${new Date(s.created).toLocaleString()} with the current text`} onClick={() => void compareWithVersion(tab, s)}>
+                Compare
+              </button>
+            )}
             <button className="btn subtle" onClick={() => void openCopy(s)}>Open as copy</button>
           </div>
         </div>

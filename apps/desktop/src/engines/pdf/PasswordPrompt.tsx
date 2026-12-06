@@ -28,7 +28,7 @@ export function PasswordPrompt({ name, retry, attempt, onSubmit, onCancel }: {
   return (
     <div className="overlay" ref={overlay}>
       <form
-        className="dialog pdf-pw"
+        className="app-dialog pdf-pw"
         role="dialog"
         aria-modal="true"
         aria-labelledby={`${id}-title`}

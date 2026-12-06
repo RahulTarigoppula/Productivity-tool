@@ -9,7 +9,7 @@ import { indentOnInput, syntaxHighlighting, bracketMatching, foldGutter, foldKey
 import { searchKeymap, highlightSelectionMatches, openSearchPanel, search } from "@codemirror/search";
 import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { Bold, Italic, Heading1, Heading2, List, ListOrdered, ListTodo, Link2, Code, Quote, Table, Columns2, WrapText, Minus } from "lucide-react";
+import { Bold, Italic, Heading1, Heading2, List, ListOrdered, ListTodo, Link2, Code, Quote, Table, Columns2, WrapText, Minus, WandSparkles, Search, CornerDownRight } from "lucide-react";
 import type { EngineHost, ToolbarItem, OutlineItem, Command } from "../../app/editor-api";
 import { decodeText, encodeText, describeFormat, canEncode, type TextFormat } from "../../lib/textcodec";
 import { useStore, getState } from "../../app/store";
@@ -18,6 +18,11 @@ import { livePreview, livePreviewTheme } from "./livePreview";
 import { toggleWrap, setHeading, toggleLinePrefix, insertLink, insertBlock, exitListOnEmptyItem, tableNextCell, tableEnter } from "./markdownCommands";
 import { detectLanguage, loadLanguage, ALL_LANGUAGES, detectIndent } from "./language";
 import { MarkdownPreview } from "./MarkdownPreview";
+import { slashCompletions } from "./slashCommands";
+import { toggleTask, toggleTodoDone, todoTxt } from "./tasks";
+import { isTodoTxtName } from "../../lib/notes/tasks";
+import { TEXT_TOOLS, type TextTool } from "../../lib/textTools";
+import { selectionBar } from "./selectionBar";
 import { platform } from "../../platform";
 import { dirname, relative, resolveDocumentRef } from "../../lib/paths";
 import { openMenu } from "../../shell/Menu";
@@ -105,6 +110,8 @@ export default function TextEngine({ host }: { host: EngineHost }) {
   const [preview, setPreview] = useState(false);
   const [previewText, setPreviewText] = useState("");
   const isMd = host.kind === "markdown";
+  /** A todo.txt list (todo.txt, done.txt, *.todo.txt): coloured, and Ctrl+Enter marks a line done. */
+  const isTodo = !isMd && isTodoTxtName(host.name);
   const comps = useRef({ lang: new Compartment(), wrap: new Compartment(), gutter: new Compartment(), live: new Compartment(), font: new Compartment(), indent: new Compartment() });
   const formatRef = useRef<TextFormat>({ encoding: "utf-8", bom: false, eol: defaultEol(), mixedEol: false });
   const baseline = useRef<Text | null>(null);
@@ -234,7 +241,8 @@ export default function TextEngine({ host }: { host: EngineHost }) {
       }
       if (isMd || /\.(txt|text)$/i.test(host.name) || langName.current === "Plain text") {
         const n = wordCount(state);
-        if (n !== null) items.push({ id: "words", text: `${n.toLocaleString()} ${n === 1 ? "word" : "words"}`, onClick: undefined as never });
+        // Notes also say how long they take to read (about 230 words a minute).
+        if (n !== null) items.push({ id: "words", text: `${n.toLocaleString()} ${n === 1 ? "word" : "words"}${isMd && n >= 200 ? ` · ${Math.max(1, Math.round(n / 230))} min read` : ""}`, onClick: undefined as never });
       }
       const fmt = formatRef.current;
       // A byte-order mark is common (Windows Notepad writes one) and changes nothing for the reader.
@@ -271,7 +279,8 @@ export default function TextEngine({ host }: { host: EngineHost }) {
           syntaxHighlighting(highlight),
           bracketMatching(),
           closeBrackets(),
-          autocompletion({ activateOnTyping: !isMd }),
+          // Notes: the "/" menu (headings, lists, tables…); code: word completion on request.
+          isMd ? autocompletion({ activateOnTyping: true, override: [slashCompletions], icons: false, interactionDelay: 0, activateOnTypingDelay: 0, optionClass: () => "slash-item" }) : autocompletion({ activateOnTyping: false }),
           rectangularSelection(),
           crosshairCursor(),
           isMd ? [] : highlightActiveLine(),
@@ -291,7 +300,8 @@ export default function TextEngine({ host }: { host: EngineHost }) {
             "replace all": "Replace all",
             close: "Close",
           }),
-          isMd ? placeholder("Start writing…") : [],
+          isMd ? placeholder("Start writing, or type / for headings, lists, tables and more…") : [],
+          isMd ? selectionBar : [],
           c.indent.of([indentUnit.of(indent.unit), EditorState.tabSize.of(indent.size)]),
           // Lists and tables come before the Markdown keymap's own Enter and the Tab that indents.
           isMd
@@ -302,8 +312,11 @@ export default function TextEngine({ host }: { host: EngineHost }) {
                 ]),
               )
             : [],
+          isTodo ? todoTxt : [],
           keymap.of([
             { key: "Mod-h", run: openReplace },
+            // Done or not done: the task on the current line (before Ctrl+Enter's "new line below").
+            ...(isMd ? [{ key: "Mod-Enter", run: toggleTask }] : isTodo ? [{ key: "Mod-Enter", run: toggleTodoDone }] : []),
             ...(isMd
               ? [
                   { key: "Mod-b", run: (v: EditorView) => toggleWrap(v, "**") },
@@ -375,24 +388,24 @@ export default function TextEngine({ host }: { host: EngineHost }) {
       }
     }
 
+    function setLang(name: string) {
+      if (name === "Plain text") {
+        langName.current = name;
+        view.dispatch({ effects: c.lang.reconfigure([]) });
+        updateStatus(view.state);
+        return;
+      }
+      const d = LanguageDescription.matchLanguageName(ALL_LANGUAGES, name, true);
+      if (!d) return;
+      langName.current = d.name;
+      void loadLanguage(d).then((lang) => lang && view.dispatch({ effects: c.lang.reconfigure(lang) }));
+      updateStatus(view.state);
+    }
     function chooseLanguage() {
       const common = ["Plain text", "JavaScript", "TypeScript", "Python", "JSON", "YAML", "TOML", "HTML", "CSS", "Markdown", "Rust", "Go", "Java", "C#", "C++", "C", "Shell", "PowerShell", "SQL", "XML", "PHP", "Ruby"];
-      const items = common.map((name) => ({
-        label: name,
-        run: () => {
-          if (name === "Plain text") {
-            langName.current = name;
-            view.dispatch({ effects: c.lang.reconfigure([]) });
-            updateStatus(view.state);
-            return;
-          }
-          const d = LanguageDescription.matchLanguageName(ALL_LANGUAGES, name, true);
-          if (!d) return;
-          langName.current = d.name;
-          void loadLanguage(d).then((lang) => lang && view.dispatch({ effects: c.lang.reconfigure(lang) }));
-          updateStatus(view.state);
-        },
-      }));
+      const items = common.map((name) => ({ label: name, run: () => setLang(name) }));
+      // Every other language (143 in all), found by typing its name.
+      items.push({ label: `More languages (${ALL_LANGUAGES.length})…`, run: () => openPalette(">Language: ") });
       openMenu(window.innerWidth - 260, window.innerHeight - 40 - Math.min(items.length * 30, window.innerHeight * 0.7), items);
     }
     function chooseEncoding() {
@@ -419,6 +432,23 @@ export default function TextEngine({ host }: { host: EngineHost }) {
       updateStatus(view.state);
     }
 
+    const applyTool = (tool: TextTool) => {
+      const { state } = view;
+      const ranges = state.selection.ranges.filter((r) => !r.empty);
+      const targets = ranges.length ? ranges.map((r) => ({ from: r.from, to: r.to })) : [{ from: 0, to: state.doc.length }];
+      try {
+        const changes = targets.map((r) => ({ ...r, insert: tool.run(state.sliceDoc(r.from, r.to)) }));
+        if (changes.every((c, i) => c.insert === state.sliceDoc(targets[i].from, targets[i].to))) {
+          host.toast(`${tool.title}: nothing to change.`);
+          return;
+        }
+        view.dispatch({ changes, userEvent: "input", scrollIntoView: true });
+        host.toast(`${tool.title}: done${ranges.length ? " on the selection" : ""}. Ctrl+Z undoes it.`);
+      } catch (e) {
+        host.toast(e instanceof Error ? e.message : String(e), "error");
+      }
+      view.focus();
+    };
     const md = (f: (v: EditorView) => boolean) => () => f(view);
     const commands: Command[] = [
       { id: "text.undo", title: "Undo", group: "Edit", shortcut: "Ctrl+Z", run: () => (undo(view), view.focus()) },
@@ -431,10 +461,14 @@ export default function TextEngine({ host }: { host: EngineHost }) {
         ? []
         : [
             { id: "text.language", title: "Set language (for colours and indentation)…", group: "View", run: chooseLanguage },
+            { id: "text.lang.plain", title: "Language: Plain text", group: "Language", run: () => setLang("Plain text") },
+            ...ALL_LANGUAGES.map((l) => ({ id: `text.lang.${l.name}`, title: `Language: ${l.name}`, group: "Language", run: () => setLang(l.name) })),
             // Rarely needed; grouped as Advanced so everyday lists stay short.
             { id: "text.eol", title: `Use ${formatRef.current.eol === "\r\n" ? "Unix (LF)" : "Windows (CRLF)"} line endings`, group: "Advanced", run: toggleEol },
           ]),
       { id: "text.encoding", title: "Reopen or save with another text format…", group: "Advanced", run: chooseEncoding },
+      // Text tools (Notepad++ / VS Code): on the selection, or the whole file when nothing is selected.
+      ...TEXT_TOOLS.map((t) => ({ id: `tool.${t.id}`, title: `Text: ${t.title}`, group: "Text", run: () => applyTool(t) })),
     ];
     if (isMd) {
       commands.push(
@@ -448,6 +482,7 @@ export default function TextEngine({ host }: { host: EngineHost }) {
         { id: "md.bullets", title: "Bulleted list", group: "Format", run: md((v) => toggleLinePrefix(v, "- ")) },
         { id: "md.numbers", title: "Numbered list", group: "Format", run: md((v) => toggleLinePrefix(v, "1. ")) },
         { id: "md.tasks", title: "Task list", group: "Format", run: md((v) => toggleLinePrefix(v, "- [ ] ")) },
+        { id: "md.toggleTask", title: "Mark task done or not done", group: "Format", shortcut: "Ctrl+Enter", run: md(toggleTask) },
         { id: "md.quote", title: "Quote", group: "Format", run: md((v) => toggleLinePrefix(v, "> ")) },
         { id: "md.link", title: "Insert link", group: "Insert", shortcut: "Ctrl+Shift+K", run: md((v) => insertLink(v)) },
         { id: "md.linkFile", title: "Insert link to a file…", group: "Insert", run: () => void linkToFile() },
@@ -458,6 +493,8 @@ export default function TextEngine({ host }: { host: EngineHost }) {
         { id: "md.live", title: "Toggle live formatting", group: "View", run: () => void import("../../app/actions").then((a) => a.updateSettings({ markdownLivePreview: !getState().settings.markdownLivePreview })) },
       );
     }
+
+    if (isTodo) commands.push({ id: "todo.toggle", title: "Mark task done or not done (todo.txt)", group: "Edit", shortcut: "Ctrl+Enter", run: () => (toggleTodoDone(view), view.focus()) });
 
     async function linkToFile() {
       const [p] = await platform.pickOpen({ multiple: false });
@@ -493,10 +530,15 @@ export default function TextEngine({ host }: { host: EngineHost }) {
           g("table", "Insert table", <Table />, md((v) => insertBlock(v, "| Column | Column |\n| --- | --- |\n|  |  |\n", 2, 6)), "d", { overflow: true }),
           g("hr", "Insert divider", <Minus />, md((v) => insertBlock(v, "---\n")), "d", { overflow: true }),
           g("preview", "Side-by-side preview", <Columns2 />, togglePreview, "e", { active: previewOpen.current }),
+          g("tools", "Text tools: sort, case, JSON, Base64…", <WandSparkles />, () => openPalette(">Text: "), "e", { overflow: true }),
         ]);
       } else {
         host.setToolbar([
           g("wrap", "Word wrap", <WrapText />, toggleWrapLines, "a", { active: wrapOn.current }),
+          g("find", "Find and replace", <Search />, () => openReplace(view), "b", { shortcut: "Ctrl+H" }),
+          g("goto", "Go to line", <CornerDownRight />, () => openPalette(":"), "b", { shortcut: "Ctrl+G" }),
+          // Sort lines, change case, format JSON, Base64… (all in the palette, listed under "Text:").
+          g("tools", "Text tools: sort, case, JSON, Base64…", <WandSparkles />, () => openPalette(">Text: "), "c", { text: "Text tools" }),
         ]);
       }
     };

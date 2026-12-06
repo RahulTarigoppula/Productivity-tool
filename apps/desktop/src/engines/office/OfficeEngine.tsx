@@ -25,6 +25,19 @@ function Notice({ host }: { host: EngineHost }) {
 function DocxView({ bytes, zoom, onLink }: { bytes: Uint8Array; zoom: number; onLink: (href: string) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [err, setErr] = useState<string | null>(null);
+  // On a window narrower than the page, the page is scaled down to fit (never up).
+  const [fit, setFit] = useState(1);
+  const pageW = useRef(0);
+  useEffect(() => {
+    const el = ref.current?.parentElement;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width ?? 0;
+      if (pageW.current && w) setFit(Math.min(1, (w - 32) / pageW.current));
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   useEffect(() => {
     let live = true;
     void import("docx-preview").then(async ({ renderAsync }) => {
@@ -43,6 +56,12 @@ function DocxView({ bytes, zoom, onLink }: { bytes: Uint8Array; zoom: number; on
         ref.current.querySelectorAll("img").forEach((img) => {
           if (!/^(data:|blob:)/i.test(img.getAttribute("src") ?? "")) img.remove();
         });
+        const page = ref.current.querySelector<HTMLElement>("section.docx");
+        const host = ref.current.parentElement;
+        if (page && host && live) {
+          pageW.current = page.offsetWidth + 48;
+          setFit(Math.min(1, (host.clientWidth - 32) / pageW.current));
+        }
       } catch (e) {
         if (live) setErr(explainError(e instanceof Error ? e.message : String(e)));
       }
@@ -56,7 +75,7 @@ function DocxView({ bytes, zoom, onLink }: { bytes: Uint8Array; zoom: number; on
     <div
       className="docx-host"
       data-links="app"
-      style={{ zoom }}
+      style={{ zoom: zoom * Math.max(0.3, fit) }}
       ref={ref}
       onClickCapture={(e) => {
         const a = (e.target as HTMLElement).closest("a");

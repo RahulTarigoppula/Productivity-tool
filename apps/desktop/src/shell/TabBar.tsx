@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { X, Plus, PanelLeft, Search, Ellipsis, Layers } from "lucide-react";
 import { useStore, setState, getState, type Tab } from "../app/store";
-import { activate, closeTab, moveTab, newFile, renameTab, saveTab } from "../app/actions";
+import { activate, closeTab, moveTab, newFile, renameTab, saveTab, isTextual } from "../app/actions";
 import { platform } from "../platform";
 import { toast } from "../app/store";
 import { KindIcon } from "./icons";
 import { openMenu, useMenuOpenerId } from "./Menu";
-import { appMenu } from "../app/commands";
+import { appMenu, openCompareWith } from "../app/commands";
 
 const tabElement = (id: string) => document.getElementById(`tab-${id}`);
 
@@ -24,7 +24,8 @@ export function TabBar() {
   const tabsRef = useRef<HTMLDivElement>(null);
   // The tab whose name is being edited in place (Rename… in its menu, or F2).
   const [renaming, setRenaming] = useState<string | null>(null);
-  const canRename = (t: Tab) => (t.path ? platform.folders : true);
+  // A comparison has no file of its own to rename.
+  const canRename = (t: Tab) => (t.kind === "compare" ? false : t.path ? platform.folders : true);
   // F2 anywhere in the window (see app/keys.ts) renames the open file here, in its tab.
   useEffect(() => {
     const on = (e: Event) => {
@@ -78,7 +79,9 @@ export function TabBar() {
   const tabMenu = (t: Tab, i: number, x: number, y: number) =>
     openMenu(x, y, [
       ...(canRename(t) ? [{ label: "Rename…", shortcut: "F2", run: () => setRenaming(t.id) }] : []),
-      { label: "Save as…", run: () => void saveTab(t.id, { as: true, explicit: true }) },
+      // Nor can it be saved under another name.
+      ...(t.kind !== "compare" ? [{ label: "Save as…", run: () => void saveTab(t.id, { as: true, explicit: true }) }] : []),
+      ...(isTextual(t.kind) ? [{ label: "Compare with…", run: () => openCompareWith(t.id) }] : []),
       ...(t.path && platform.folders
         ? [
             { label: "Show in folder", run: () => void platform.reveal(t.path!).catch(() => toast("This file cannot be shown in its folder.", "error")) },

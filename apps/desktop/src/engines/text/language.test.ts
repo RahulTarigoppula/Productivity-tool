@@ -39,6 +39,12 @@ describe("language detection", () => {
     expect(lang("data", '{"a": 1}')).toBe("JSON");
   });
 
+  it("does not trip over names of built-in object properties (#13)", () => {
+    expect(lang("toString")).toBeNull();
+    expect(lang("notes.constructor")).toBeNull();
+    expect(lang("x.__proto__")).toBeNull();
+  });
+
   it("leaves anything else as plain text", () => {
     expect(lang("notes.unknownext", "hello")).toBeNull();
     expect(lang("README", "hello")).toBeNull();

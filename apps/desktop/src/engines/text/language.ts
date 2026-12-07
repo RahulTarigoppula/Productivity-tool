@@ -7,16 +7,16 @@ const SHEBANG: Record<string, string> = {
   ruby: "Ruby", perl: "Perl", php: "PHP", lua: "Lua", pwsh: "PowerShell", Rscript: "R",
 };
 
-const EXTRA_NAMES: Record<string, string> = {
+const EXTRA_NAMES: Record<string, string> = Object.assign(Object.create(null) as Record<string, string>, {
   ".gitignore": "Properties files", ".env": "Properties files", ".editorconfig": "Properties files", ".gitattributes": "Properties files",
   ".gitconfig": "Properties files", ".npmrc": "Properties files", ".bashrc": "Shell", ".zshrc": "Shell", ".profile": "Shell", ".bash_profile": "Shell",
   Dockerfile: "Dockerfile", Containerfile: "Dockerfile", Makefile: "Shell", makefile: "Shell", GNUmakefile: "Shell", Jenkinsfile: "Groovy",
   Vagrantfile: "Ruby", Gemfile: "Ruby", Rakefile: "Ruby", Podfile: "Ruby", Brewfile: "Ruby", Procfile: "Shell", "CMakeLists.txt": "CMake",
-};
+});
 
 /** Languages without a highlighter of their own, coloured by the closest one (comments, strings
  *  and keywords mostly line up). Every other extension still opens as plain, editable text. */
-const BY_EXTENSION: Record<string, string> = {
+const BY_EXTENSION: Record<string, string> = Object.assign(Object.create(null) as Record<string, string>, {
   ex: "Ruby", exs: "Ruby", eex: "HTML", heex: "HTML", leex: "HTML",
   zig: "Rust", nim: "Python", nims: "Python", mojo: "Python", gd: "Python", pyi: "Python", pyw: "Python",
   sol: "JavaScript", gql: "JavaScript", graphql: "JavaScript", prisma: "JavaScript", hx: "Haxe",
@@ -35,7 +35,7 @@ const BY_EXTENSION: Record<string, string> = {
   sv: "SystemVerilog", vhd: "VHDL", tex: "LaTeX", bib: "LaTeX", rst: "Markdown", adoc: "Markdown", org: "Markdown",
   lock: "TOML", jsonc: "JSON", json5: "JSON", geojson: "JSON", har: "JSON", ipynb: "JSON", webmanifest: "JSON", babelrc: "JSON", eslintrc: "JSON",
   yml: "YAML", sql: "SQL", psql: "PostgreSQL", hql: "SQL", ps1: "PowerShell", psm1: "PowerShell", psd1: "PowerShell",
-};
+});
 
 export function detectLanguage(name: string, firstLine: string): LanguageDescription | null {
   const base = name.split(/[\\/]/).pop() ?? name;

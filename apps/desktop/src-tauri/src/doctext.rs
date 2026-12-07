@@ -736,7 +736,9 @@ fn unescape(s: &str) -> Cow<'_, str> {
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         let tail = &rest[at..];
-        let semi = tail.find(';').filter(|&i| i <= 12);
+        // An entity is short: only the next 13 bytes are looked at, so text full of '&' with no
+        // ';' stays linear (searching the whole rest of the text each time was quadratic).
+        let semi = tail.as_bytes()[..tail.len().min(13)].iter().position(|&b| b == b';');
         let decoded = semi.and_then(|i| {
             let ent = &tail[1..i];
             let ch = match ent {
@@ -768,6 +770,15 @@ fn unescape(s: &str) -> Cow<'_, str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unescape_is_linear_on_many_ampersands() {
+        let text = "&".repeat(2_000_000);
+        let t = std::time::Instant::now();
+        assert_eq!(super::unescape(&text).len(), text.len());
+        assert!(t.elapsed().as_millis() < 2000, "took {:?}", t.elapsed());
+        assert_eq!(super::unescape("a &amp; b &#x41;&lt;&bogus; &"), "a & b A<&bogus; &");
+    }
+
     use super::*;
     use std::io::{Cursor, Write};
 

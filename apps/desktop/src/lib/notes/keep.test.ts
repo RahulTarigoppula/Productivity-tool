@@ -118,4 +118,8 @@ describe("Google Keep HTML", () => {
   it("explains a page without a note", () => {
     expect(() => keepHtmlToMarkdown("<html><body>nothing</body></html>")).toThrow(/does not contain a Google Keep note/);
   });
+  it("keeps a checklist item's *, _ and ` as typed (#22)", () => {
+    const md = keepNoteToMarkdown({ title: "Shop", listContent: [{ text: "Eggs & *bacon* with `x` and _y_", isChecked: false }] });
+    expect(md).toContain("- [ ] Eggs & \\*bacon\\* with \\`x\\` and \\_y\\_");
+  });
 });

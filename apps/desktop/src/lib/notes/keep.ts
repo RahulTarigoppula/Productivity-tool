@@ -45,7 +45,7 @@ export function keepNoteToMarkdown(note: KeepNote): string {
   if (Array.isArray(note.listContent)) {
     const items = note.listContent
       .filter((i): i is { text?: unknown; isChecked?: unknown } => !!i && typeof i === "object")
-      .map((i) => `- [${i.isChecked === true ? "x" : " "}] ${plainToMarkdown(oneLine(str(i.text)))}`);
+      .map((i) => `- [${i.isChecked === true ? "x" : " "}] ${escapeInline(oneLine(str(i.text)))}`);
     if (items.length) parts.push(items.join("\n"));
   }
   if (Array.isArray(note.annotations)) {

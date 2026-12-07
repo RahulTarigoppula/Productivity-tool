@@ -977,11 +977,10 @@ class MarkdownPdf {
         const bin = atob(m[2].replace(/\s+/g, ""));
         const bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        if (m[1].toLowerCase() === "png" && bytes.length > 24) {
+        if (m[1].toLowerCase() === "png") {
           // The size is in the header: refuse a picture that would take gigabytes to decode.
-          const v = new DataView(bytes.buffer);
-          const px = v.getUint32(16) * v.getUint32(20);
-          if (px > MAX_IMAGE_PIXELS || pixels + px > MAX_TOTAL_PIXELS) continue;
+          const px = pngDecodeCost(bytes);
+          if (px === null || px > MAX_IMAGE_PIXELS || pixels + px > MAX_TOTAL_PIXELS) continue;
           pixels += px;
         }
         this.images.set(href, m[1].toLowerCase() === "png" ? await this.w.doc.embedPng(bytes) : await this.w.doc.embedJpg(bytes));
@@ -1194,6 +1193,44 @@ export function columnWidths(nat: number[], min: number[], avail: number): numbe
  *  to roughly 450 MB. */
 const MAX_IMAGE_PIXELS = 40_000_000;
 const MAX_TOTAL_PIXELS = 64_000_000;
+
+/** Channels of each PNG colour type (greyscale, RGB, palette, grey + alpha, RGBA). */
+const PNG_CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+
+/** What decoding a PNG costs, in pixels of 4 bytes or less (a 16-bit RGBA pixel counts as two),
+ *  or null for a PNG that is not decoded at all. The whole file is walked, not just its first
+ *  header: the decoder lets a later header win and unpacks every frame of an animation, so a
+ *  picture declaring 1 × 1 pixels could otherwise decode to 7000 × 7000. Refused: anything but
+ *  exactly one header, first; an animation (acTL/fcTL); a damaged chunk list. */
+export function pngDecodeCost(bytes: Uint8Array): number | null {
+  const SIG = [137, 80, 78, 71, 13, 10, 26, 10];
+  if (bytes.length < 8 + 25 || SIG.some((b, i) => bytes[i] !== b)) return null;
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let width = 0,
+    height = 0,
+    bytesPerPixel = 0;
+  let headers = 0;
+  for (let at = 8; ; ) {
+    if (at + 12 > bytes.length) return null; // no IEND: cut off or damaged
+    const len = v.getUint32(at);
+    const type = String.fromCharCode(bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7]);
+    if (at + 12 + len > bytes.length) return null;
+    if (type === "IHDR") {
+      if (headers++ || at !== 8 || len !== 13) return null;
+      width = v.getUint32(at + 8);
+      height = v.getUint32(at + 12);
+      const depth = bytes[at + 16];
+      const channels = PNG_CHANNELS[bytes[at + 17]];
+      if (!channels || ![1, 2, 4, 8, 16].includes(depth)) return null;
+      bytesPerPixel = Math.ceil((channels * depth) / 8);
+    } else if (at === 8) return null; // the header must come first
+    else if (type === "acTL" || type === "fcTL" || type === "fdAT") return null;
+    else if (type === "IEND") break;
+    at += 12 + len;
+  }
+  if (!width || !height) return null;
+  return width * height * (Math.max(4, bytesPerPixel) / 4);
+}
 /** Columns of a table laid out at most; the rest are left out, and a note says so. */
 export const MAX_TABLE_COLUMNS = 60;
 

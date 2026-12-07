@@ -1,7 +1,7 @@
 /** HTML (Evernote's ENML, Google Keep's HTML) to Markdown. Works on a parsed, inert document
  *  (DOMParser never runs scripts or loads anything); scripts, styles, forms and embedded objects are
  *  dropped, and links are kept only when they open a web page or an email. */
-import { escapeInline, oneLine, safeHref, safeLocalRef, tidy } from "./markdown";
+import { escapeInline, oneLine, safeHref, safeLocalRef, tidy, trimLines } from "./markdown";
 
 /** Beyond this nesting depth the rest is taken as plain text (a hostile file can nest without end). */
 const MAX_DEPTH = 80;
@@ -31,9 +31,7 @@ interface State {
 export function htmlToMarkdown(root: Node): HtmlToMarkdownResult {
   const st: State = { skippedMedia: 0 };
   let md = children(root, 0, st);
-  md = md
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n[ \t]+/g, "\n")
+  md = trimLines(md, { start: true })
     .replace(/\n{3,}/g, "\n\n")
     // Consecutive tasks (Evernote puts each one in its own line block) form one list.
     .replace(/^(\u0001*- \[[ x]\] .*)\n\n(?=\u0001*- \[[ x]\] )/gm, "$1\n")
@@ -55,9 +53,15 @@ const block = (s: string) => {
 
 /** Bold, italic and the like around text that may start or end with spaces. */
 function wrap(inner: string, mark: string): string {
-  const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(inner)!;
-  if (!m[2] || m[2].includes("\n\n")) return inner;
-  return `${m[1]}${mark}${m[2]}${mark}${m[3]}`;
+  // Found with loops: /^(\s*)([\s\S]*?)(\s*)$/ takes quadratic time on long runs of spaces or <br>.
+  const space = (c: string) => /\s/.test(c);
+  let a = 0;
+  let b = inner.length;
+  while (a < b && space(inner[a])) a++;
+  while (b > a && space(inner[b - 1])) b--;
+  const text = inner.slice(a, b);
+  if (!text || text.includes("\n\n")) return inner;
+  return `${inner.slice(0, a)}${mark}${text}${mark}${inner.slice(b)}`;
 }
 
 function fence(code: string): string {
@@ -154,9 +158,7 @@ function list(el: Element, ordered: boolean, depth: number, st: State): string {
       if (inner) lines.push(inner.split("\n").map((l) => (l ? IND.repeat(2) + l : l)).join("\n"));
       continue;
     }
-    let body = children(item, depth + 1, st)
-      .replace(/[ \t]+\n/g, "\n")
-      .replace(/\n[ \t]+/g, "\n")
+    let body = trimLines(children(item, depth + 1, st), { start: true })
       .replace(/\n{3,}/g, "\n\n")
       .trim();
     // "- [ ] " from a task box inside the item: the item is the task.
@@ -194,7 +196,51 @@ function table(el: Element, depth: number, st: State): string {
 /** Removes a document type declaration with an inline section ("<!DOCTYPE x [ <!ENTITY …> ]>"),
  *  which could define entities that expand to gigabytes. */
 export function stripDoctype(xml: string): string {
-  return xml.replace(/<!DOCTYPE[^>[]*(\[[\s\S]*?\])?\s*>/gi, "");
+  // Same result as xml.replace(/<!DOCTYPE[^>[]*(\[[\s\S]*?\])?\s*>/gi, ""), which takes quadratic
+  // time on many unclosed declarations. Each forward search is remembered: starts only move forward,
+  // so an answer found from an earlier start is still the answer for a later start before it.
+  const open = /<!DOCTYPE/gi;
+  let out = "";
+  let last = 0;
+  let stop = -2; // first ">" or "[" at or after the position searched from; -1: none
+  let close = -2; // first "]" followed by optional spaces and ">"; -1: none
+  for (let m; (m = open.exec(xml)); ) {
+    const from = m.index + m[0].length;
+    if (stop === -2 || (stop >= 0 && stop < from)) {
+      stop = -1;
+      for (let i = from; i < xml.length; i++) {
+        const c = xml[i];
+        if (c === ">" || c === "[") {
+          stop = i;
+          break;
+        }
+      }
+    }
+    if (stop < 0) break;
+    let end: number;
+    if (xml[stop] === ">") end = stop + 1;
+    else {
+      if (close === -2 || (close >= 0 && close <= stop)) close = closeOfSubset(xml, stop + 1);
+      if (close < 0) continue; // no declaration closes after this point: only "<!DOCTYPE …>" can match
+      end = xml.indexOf(">", close) + 1;
+    }
+    out += xml.slice(last, m.index);
+    last = end;
+    open.lastIndex = end;
+  }
+  return last ? out + xml.slice(last) : xml;
+}
+
+/** Position of the first "]" at or after `from` that is followed by optional spaces and ">". */
+function closeOfSubset(xml: string, from: number): number {
+  for (let j = xml.indexOf("]", from); j >= 0; j = xml.indexOf("]", j + 1)) {
+    let k = j + 1;
+    while (k < xml.length && /\s/.test(xml[k])) k++;
+    if (xml[k] === ">") return j;
+    // Spaces after this "]" are not looked at again: the next "]" is past them.
+    if (k > j + 1) j = k - 1;
+  }
+  return -1;
 }
 
 /** Parses HTML into an inert document (nothing in it runs or loads). */

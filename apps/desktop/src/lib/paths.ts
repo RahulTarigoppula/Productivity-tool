@@ -114,6 +114,16 @@ export function isRemoteOrDevicePath(p: string): boolean {
   return /^(\\\\|\/\/|\\\/|\/\\)/.test(s) || /^file:/i.test(s) || /^[a-z][a-z0-9+.-]*:\/\//i.test(s) && !/^[a-zA-Z]:[\\/]/.test(s);
 }
 
+/** The folder a document's relative links and pictures are resolved against: the file's own
+ *  folder; for a note converted from another app's export and not saved yet, the export's
+ *  folder (Takeout keeps a note's pictures next to it, and the note is saved there too); for a
+ *  new document that was never saved, the open folder. */
+export function documentFolder(doc: { path: string | null; convertedFrom?: string | null }, workspace: string | null): string | null {
+  if (doc.path) return dirname(doc.path);
+  if (doc.convertedFrom) return dirname(doc.convertedFrom);
+  return workspace;
+}
+
 /** Resolve a link or image reference found inside a document. Only relative references
  *  are followed; absolute, network and URL-like references are refused (null). */
 export function resolveDocumentRef(fromDir: string, ref: string): string | null {

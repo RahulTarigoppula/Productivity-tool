@@ -11,12 +11,13 @@
 //! oversized table of contents are skipped before it is read.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -136,8 +137,15 @@ pub fn extract_file(path: &Path, kind: Kind, sink: &mut Sink<'_>) -> Result<(), 
 
 /// Hand every piece of text in an Office file to `sink`.
 pub fn extract<R: Read + Seek>(mut reader: R, kind: Kind, sink: &mut Sink<'_>) -> Result<(), Stop> {
-    check_directory(&mut reader)?;
-    let archive = zip::ZipArchive::new(reader)?;
+    let eocd = check_directory(&mut reader)?;
+    // While the ZIP reader loads the table of contents it sees no end record but the one checked:
+    // it would otherwise fall back to an earlier one (whose counts were never checked) whenever
+    // the checked one does not work out.
+    let masking = Rc::new(Cell::new(true));
+    let reader = OneEnd { inner: reader, pos: 0, eocd, on: masking.clone() };
+    let archive = zip::ZipArchive::new(reader);
+    masking.set(false);
+    let archive = archive?;
     // Whatever record the reader took its counts from, the limit holds.
     if archive.len() as u64 > MAX_ENTRIES {
         return Err(Stop::Bad("the archive lists too many entries".into()));
@@ -154,29 +162,109 @@ pub fn extract<R: Read + Seek>(mut reader: R, kind: Kind, sink: &mut Sink<'_>) -
     r
 }
 
+const EOCD_SIG: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
+const ZIP64_LOCATOR_SIG: [u8; 4] = [0x50, 0x4b, 0x06, 0x07];
+
 /// Refuse archives whose table of contents is too large to read safely (checked from the
-/// end-of-archive record before the ZIP reader loads the table).
-fn check_directory<R: Read + Seek>(r: &mut R) -> Result<(), Stop> {
+/// end-of-archive record before the ZIP reader loads the table). Returns where that record is.
+///
+/// Only a plain archive is accepted: exactly one end record in the last 64 KB, ending exactly at
+/// the end of the file, with no ZIP64 record in front of it. A crafted file can otherwise show a
+/// decoy record with small counts here while the ZIP reader, finding the decoy inconsistent, uses
+/// an earlier ZIP64 record listing millions of entries.
+fn check_directory<R: Read + Seek>(r: &mut R) -> Result<u64, Stop> {
     let len = r.seek(SeekFrom::End(0)).map_err(|e| Stop::Bad(e.to_string()))?;
     let tail_len = len.min(22 + 65_535);
-    r.seek(SeekFrom::Start(len - tail_len)).map_err(|e| Stop::Bad(e.to_string()))?;
+    let tail_start = len - tail_len;
+    r.seek(SeekFrom::Start(tail_start)).map_err(|e| Stop::Bad(e.to_string()))?;
     let mut tail = vec![0u8; tail_len as usize];
     r.read_exact(&mut tail).map_err(|e| Stop::Bad(e.to_string()))?;
     r.seek(SeekFrom::Start(0)).map_err(|e| Stop::Bad(e.to_string()))?;
-    let at = tail.windows(4).rposition(|w| w == [0x50, 0x4b, 0x05, 0x06]).ok_or_else(|| Stop::Bad("not a ZIP archive".into()))?;
+    let mut found = tail.windows(4).enumerate().filter(|(_, w)| *w == EOCD_SIG).map(|(i, _)| i);
+    let at = found.next().ok_or_else(|| Stop::Bad("not a ZIP archive".into()))?;
+    if found.next().is_some() {
+        return Err(Stop::Bad("the archive has more than one end record".into()));
+    }
     let rec = &tail[at..];
     if rec.len() < 22 {
         return Err(Stop::Bad("damaged ZIP archive".into()));
     }
-    let entries = u16::from_le_bytes([rec[10], rec[11]]) as u64;
-    let size = u32::from_le_bytes([rec[12], rec[13], rec[14], rec[15]]) as u64;
-    let offset = u32::from_le_bytes([rec[16], rec[17], rec[18], rec[19]]) as u64;
+    let u16_at = |o: usize| u16::from_le_bytes([rec[o], rec[o + 1]]) as u64;
+    let u32_at = |o: usize| u32::from_le_bytes([rec[o], rec[o + 1], rec[o + 2], rec[o + 3]]) as u64;
+    // The record and its comment must end exactly where the file does.
+    if 22 + u16_at(20) != rec.len() as u64 {
+        return Err(Stop::Bad("damaged ZIP archive".into()));
+    }
+    if at >= 20 && tail[at - 20..at - 16] == ZIP64_LOCATOR_SIG {
+        return Err(Stop::Bad("the archive lists too many entries".into()));
+    }
+    let (disk, cd_disk) = (u16_at(4), u16_at(6));
+    let entries = u16_at(10);
+    let size = u32_at(12);
+    let offset = u32_at(16);
+    let eocd = tail_start + at as u64;
     // 0xFFFF / 0xFFFFFFFF in any field mean "see the ZIP64 record", whose counts are not checked
     // here: Office files that need one are not searched.
     if entries == 0xFFFF || entries > MAX_ENTRIES || size > MAX_DIRECTORY || offset == 0xFFFF_FFFF {
         return Err(Stop::Bad("the archive lists too many entries".into()));
     }
-    Ok(())
+    if disk != 0 || cd_disk != 0 || u16_at(8) != entries || offset + size > eocd {
+        return Err(Stop::Bad("damaged ZIP archive".into()));
+    }
+    Ok(eocd)
+}
+
+/// A reader in which every end-of-archive signature except the one at `eocd` reads as zeros
+/// while `on` is set (only while the ZIP reader loads the table of contents: the parts' data must
+/// come through unchanged).
+struct OneEnd<R> {
+    inner: R,
+    pos: u64,
+    eocd: u64,
+    on: Rc<Cell<bool>>,
+}
+
+impl<R: Read + Seek> Read for OneEnd<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if self.on.get() && n > 0 {
+            // A signature can start in this chunk and end in the next: its first byte is masked
+            // here, so the bytes after the chunk are looked at (and the reader put back).
+            let mut next = [0u8; 3];
+            let mut got = 0;
+            if (1..=3.min(n)).any(|k| buf[n - k..n] == EOCD_SIG[..k]) {
+                while got < 3 {
+                    match self.inner.read(&mut next[got..])? {
+                        0 => break,
+                        m => got += m,
+                    }
+                }
+                self.inner.seek(SeekFrom::Current(-(got as i64)))?;
+            }
+            for i in 0..n {
+                if buf[i] != EOCD_SIG[0] || self.pos + i as u64 == self.eocd {
+                    continue;
+                }
+                let whole = (1..4).all(|k| {
+                    let j = i + k;
+                    let b = if j < n { Some(buf[j]) } else { next[..got].get(j - n).copied() };
+                    b == Some(EOCD_SIG[k])
+                });
+                if whole {
+                    buf[i] = 0;
+                }
+            }
+        }
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl<R: Seek> Seek for OneEnd<R> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.pos = self.inner.seek(to)?;
+        Ok(self.pos)
+    }
 }
 
 struct Package<R: Read + Seek> {
@@ -1140,6 +1228,108 @@ mod tests {
         eprintln!("zip64 1M entries: peak {} KB {r:?}", peak >> 10);
         assert!(out.is_empty());
         assert!(matches!(r, Err(Stop::Bad(_))));
+    }
+
+    /// The archive rewritten to use a ZIP64 end record (listing its real entries, so the ZIP
+    /// reader accepts it), with the classic end record deferring to it.
+    fn as_zip64(mut bytes: Vec<u8>) -> Vec<u8> {
+        let end = bytes.len() - 22;
+        assert_eq!(&bytes[end..end + 4], &EOCD_SIG);
+        let entries = u16::from_le_bytes(bytes[end + 10..end + 12].try_into().unwrap()) as u64;
+        let cd_size = u32::from_le_bytes(bytes[end + 12..end + 16].try_into().unwrap()) as u64;
+        let cd_off = u32::from_le_bytes(bytes[end + 16..end + 20].try_into().unwrap()) as u64;
+        let mut classic = bytes.split_off(end);
+        let z64_at = bytes.len() as u64;
+        bytes.extend_from_slice(&[0x50, 0x4b, 0x06, 0x06]);
+        bytes.extend_from_slice(&44u64.to_le_bytes());
+        bytes.extend_from_slice(&45u16.to_le_bytes());
+        bytes.extend_from_slice(&45u16.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&entries.to_le_bytes());
+        bytes.extend_from_slice(&entries.to_le_bytes());
+        bytes.extend_from_slice(&cd_size.to_le_bytes());
+        bytes.extend_from_slice(&cd_off.to_le_bytes());
+        bytes.extend_from_slice(&ZIP64_LOCATOR_SIG);
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&z64_at.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        classic[8..12].copy_from_slice(&[0xFF; 4]);
+        classic[16..20].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        bytes.extend_from_slice(&classic);
+        bytes
+    }
+
+    /// A classic end record listing `entries` entries in a directory of `size` bytes at `offset`.
+    fn end_record(entries: u16, size: u32, offset: u32) -> Vec<u8> {
+        let mut r = EOCD_SIG.to_vec();
+        r.extend_from_slice(&[0; 4]);
+        r.extend_from_slice(&entries.to_le_bytes());
+        r.extend_from_slice(&entries.to_le_bytes());
+        r.extend_from_slice(&size.to_le_bytes());
+        r.extend_from_slice(&offset.to_le_bytes());
+        r.extend_from_slice(&0u16.to_le_bytes());
+        r
+    }
+
+    const DOC: &str = "<w:document><w:p><w:t>hidden text</w:t></w:p></w:document>";
+
+    #[test]
+    fn zip64_archive_is_read_by_the_zip_reader() {
+        // The layout used below is valid: the ZIP reader opens it (and search refuses it).
+        let bytes = as_zip64(zip_of(&[("word/document.xml", DOC)]));
+        assert_eq!(zip::ZipArchive::new(Cursor::new(bytes.clone())).unwrap().len(), 1);
+        assert!(matches!(all(bytes, Kind::Word).1, Err(Stop::Bad(_))));
+    }
+
+    #[test]
+    fn decoy_end_record_in_the_comment_is_refused() {
+        // The real (ZIP64) end record's comment holds a decoy with small counts, at the very end
+        // of the file. The decoy is inconsistent, so the ZIP reader skips it and uses the ZIP64
+        // record, which could list millions of entries.
+        let mut bytes = as_zip64(zip_of(&[("word/document.xml", DOC)]));
+        let n = bytes.len();
+        bytes[n - 2..].copy_from_slice(&22u16.to_le_bytes());
+        bytes.extend_from_slice(&end_record(1, 46, 0xFFFF_FFF0));
+        assert_eq!(zip::ZipArchive::new(Cursor::new(bytes.clone())).unwrap().len(), 1);
+        let (out, r) = all(bytes, Kind::Word);
+        assert!(out.is_empty());
+        assert!(matches!(r, Err(Stop::Bad(_))), "{r:?}");
+    }
+
+    #[test]
+    fn decoy_end_record_far_after_the_real_one_is_refused() {
+        // The ZIP64 end record sits more than 64 KB before the end of the file, out of sight of
+        // the check; the decoy at the end passes every check but its directory does not parse,
+        // so the ZIP reader would fall back to the ZIP64 record.
+        let plain = zip_of(&[("word/document.xml", DOC)]);
+        let end = plain.len() - 22;
+        let cd_size = u32::from_le_bytes(plain[end + 12..end + 16].try_into().unwrap());
+        let cd_off = u32::from_le_bytes(plain[end + 16..end + 20].try_into().unwrap());
+        let mut bytes = as_zip64(plain);
+        bytes.extend_from_slice(&vec![0u8; 70_000]);
+        // Two entries in a directory that holds one, followed by the ZIP64 record (not an entry).
+        bytes.extend_from_slice(&end_record(2, cd_size, cd_off));
+        assert_eq!(zip::ZipArchive::new(Cursor::new(bytes.clone())).unwrap().len(), 1);
+        let (out, r) = all(bytes, Kind::Word);
+        assert!(out.is_empty());
+        assert!(matches!(r, Err(Stop::Bad(_))), "{r:?}");
+    }
+
+    #[test]
+    fn plain_archives_with_a_comment_or_signature_bytes_in_parts_still_open() {
+        // An end-record signature inside a stored part (not in the last 64 KB) does not disturb
+        // reading the part.
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        w.start_file("word/document.xml", stored).unwrap();
+        let doc = format!("<w:document><w:p><w:t>sig PK\u{5}\u{6} kept</w:t></w:p>{}</w:document>", " ".repeat(80_000));
+        w.write_all(doc.as_bytes()).unwrap();
+        w.set_comment("a comment").unwrap();
+        let bytes = w.finish().unwrap().into_inner();
+        let (out, r) = all(bytes, Kind::Word);
+        assert_eq!(r, Ok(()));
+        assert_eq!(out[0].2, "sig PK\u{5}\u{6} kept");
     }
 
     #[test]

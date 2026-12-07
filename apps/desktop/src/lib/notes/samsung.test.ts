@@ -1,6 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import JSZip from "jszip";
-import { sdocxToMarkdown, utf16Strings, plausible, NotReadable } from "./samsung";
+import { sdocxToMarkdown, utf16Strings, plausible, NotReadable, SDOCX_LIMITS } from "./samsung";
 
 /** A string as Samsung Notes stores it: UTF-16 little-endian with a length in front. */
 function utf16(s: string): Uint8Array {
@@ -29,6 +29,19 @@ const concat = (...parts: Uint8Array[]) => {
   for (const p of parts) out.set(p, o), (o += p.length);
   return out;
 };
+
+/** Rewrite the declared unpacked size of every part over 64 KB to `size` (a zip bomb lies about
+ *  it, so a check of the declared size alone lets it through). */
+function lieAboutSizes(zip: Uint8Array, size: number): Uint8Array {
+  const out = zip.slice();
+  const v = new DataView(out.buffer);
+  for (let i = 0; i + 30 <= out.length; i++) {
+    const sig = v.getUint32(i, true);
+    const at = sig === 0x04034b50 ? i + 22 : sig === 0x02014b50 ? i + 24 : -1;
+    if (at >= 0 && v.getUint32(at, true) > 65536) v.setUint32(at, size, true);
+  }
+  return out;
+}
 
 async function sdocx(files: Record<string, Uint8Array | string>): Promise<Uint8Array> {
   const zip = new JSZip();
@@ -79,5 +92,41 @@ describe("Samsung Notes (.sdocx)", () => {
     expect(plausible("a1b2c3d4-e5f6")).toBe(false);
     expect(plausible("note.note")).toBe(false);
     expect(plausible("ab")).toBe(false);
+  });
+
+  describe("unpacking limits (zip bomb)", () => {
+    const saved = { ...SDOCX_LIMITS };
+    afterEach(() => Object.assign(SDOCX_LIMITS, saved));
+
+    async function bomb(files: Record<string, Uint8Array>, lie = true): Promise<Uint8Array> {
+      const zip = new JSZip();
+      for (const [n, d] of Object.entries(files)) zip.file(n, d);
+      const bytes = await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+      return lie ? lieAboutSizes(bytes, 16) : bytes;
+    }
+
+    it("skips a part that unpacks to more than the part limit, whatever size it declares", async () => {
+      SDOCX_LIMITS.part = 1024 * 1024;
+      const big = concat(utf16("Hidden inside the big part"), new Uint8Array(2 * 1024 * 1024));
+      const bytes = await bomb({ "note.note": utf16("Visible small note text"), "big.page": big });
+      expect(bytes.length).toBeLessThan(64 * 1024);
+      const r = await sdocxToMarkdown(bytes, "Bomb");
+      expect(r.markdown).toContain("Visible small note text");
+      expect(r.markdown).not.toContain("Hidden inside the big part");
+    });
+
+    it("stops unpacking once all parts together reach the total limit", async () => {
+      SDOCX_LIMITS.part = 1024 * 1024;
+      SDOCX_LIMITS.total = 2 * 1024 * 1024;
+      const files: Record<string, Uint8Array> = { "note.note": utf16("First note text here") };
+      // Each part stays under the part limit; together they are far over the total.
+      for (let i = 0; i < 6; i++) files[`p${i}.page`] = concat(utf16(`Page number ${"abcdef"[i]} words`), new Uint8Array(900 * 1024));
+      const bytes = await bomb(files, false);
+      expect(bytes.length).toBeLessThan(64 * 1024);
+      const r = await sdocxToMarkdown(bytes, "Bomb");
+      expect(r.markdown).toContain("First note text here");
+      expect(r.markdown).toContain("Page number a words");
+      expect(r.markdown).not.toContain("Page number f words");
+    });
   });
 });

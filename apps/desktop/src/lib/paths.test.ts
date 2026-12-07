@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isContentUri, rememberName, basename, dirname, extname, join, relative, resolve, samePath, withExtension, isRemoteOrDevicePath, resolveDocumentRef } from "./paths";
+import { isContentUri, rememberName, basename, dirname, extname, join, relative, resolve, samePath, withExtension, isRemoteOrDevicePath, resolveDocumentRef, documentFolder } from "./paths";
 
 describe("paths", () => {
   it("names Android documents by their display name, with no folder", () => {
@@ -47,5 +47,15 @@ describe("paths", () => {
   it("compares Windows paths case-insensitively", () => {
     expect(samePath("C:\\A\\b.txt", "c:/a/B.TXT")).toBe(true);
     expect(samePath("/a/b", "/a/B")).toBe(false);
+  });
+
+  it("resolves a converted note's pictures and links beside the export, not in the open folder", () => {
+    const note = { path: null, convertedFrom: "/home/a/Takeout/Keep/Groceries.json" };
+    expect(documentFolder(note, "/home/a/Projects")).toBe("/home/a/Takeout/Keep");
+    expect(resolveDocumentRef(documentFolder(note, "/home/a/Projects")!, "1a2b.jpg")).toBe("/home/a/Takeout/Keep/1a2b.jpg");
+    expect(resolveDocumentRef(documentFolder(note, "/home/a/Projects")!, "../../Pictures/x.jpg")).toBe("/home/a/Pictures/x.jpg");
+    expect(documentFolder({ path: "C:\\Notes\\a.md", convertedFrom: "D:\\Takeout\\a.json" }, "E:\\")).toBe("C:\\Notes");
+    expect(documentFolder({ path: null }, "/home/a/Projects")).toBe("/home/a/Projects");
+    expect(documentFolder({ path: null, convertedFrom: undefined }, null)).toBe(null);
   });
 });

@@ -48,12 +48,29 @@ export function safeLocalRef(src: string | null | undefined): string | null {
   return s.replace(/[\s()<>]/g, (c) => encodeURIComponent(c));
 }
 
+const isBlank = (c: number) => c === 32 || c === 9;
+
+/** Spaces and tabs removed at the end of every line (as /[ \t]+$/gm does: before any line break and
+ *  at the end) and, with `start`, at the start of every line that follows a "\n". Plain loops rather
+ *  than regular expressions, which take quadratic time on a long run of spaces that does not end a
+ *  line (a crafted note could freeze the window). */
+export function trimLines(text: string, { start = false }: { start?: boolean } = {}): string {
+  // Odd entries are the line breaks themselves.
+  const parts = text.split(/([\n\r\u2028\u2029])/);
+  for (let k = 0; k < parts.length; k += 2) {
+    const l = parts[k];
+    let a = 0;
+    let b = l.length;
+    while (b > a && isBlank(l.charCodeAt(b - 1))) b--;
+    if (start && k > 0 && parts[k - 1] === "\n") while (a < b && isBlank(l.charCodeAt(a))) a++;
+    if (a || b < l.length) parts[k] = l.slice(a, b);
+  }
+  return parts.join("");
+}
+
 /** Blank-line tidy-up: no runs of empty lines, no trailing spaces, one newline at the end. */
 export function tidy(md: string): string {
-  const out = md
-    .replace(/[ \t]+$/gm, "")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  const out = trimLines(md).replace(/\n{3,}/g, "\n\n").trim();
   return out ? out + "\n" : "";
 }
 

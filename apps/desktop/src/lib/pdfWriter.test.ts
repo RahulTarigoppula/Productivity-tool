@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeAll, vi } from "vitest";
 import { PDFDocument, PDFName, PDFDict, PDFArray, PDFRawStream, PDFRef } from "@cantoo/pdf-lib";
 import fontkit from "@cantoo/fontkit";
-import { markdownToPdf, plainTextToPdf, tableToPdf, columnWidths, type PdfFontFiles } from "./pdfWriter";
+import { markdownToPdf, plainTextToPdf, tableToPdf, columnWidths, pngDecodeCost, type PdfFontFiles } from "./pdfWriter";
 import { loadBundledFonts, packFallbackFonts, uncoveredChars } from "./pdfFonts";
 import { BUNDLED_COVERAGE } from "./pdfFontCoverage";
 
@@ -153,6 +153,53 @@ function greet(name: string): string {
 
 中文：你好，世界。日本語：こんにちは。한국어: 안녕하세요.
 `;
+
+
+/** PNG building blocks for the picture tests. */
+const crcTable = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+function crc(b: Uint8Array): number {
+  let c = 0xffffffff;
+  for (const x of b) c = crcTable[(c ^ x) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function pngOf(chunks: [string, Uint8Array][]): Uint8Array {
+  const parts = [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])];
+  for (const [type, data] of chunks) {
+    const out = new Uint8Array(12 + data.length);
+    const v = new DataView(out.buffer);
+    v.setUint32(0, data.length);
+    for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+    out.set(data, 8);
+    v.setUint32(8 + data.length, crc(out.subarray(4, 8 + data.length)));
+    parts.push(out);
+  }
+  const png = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) (png.set(p, at), (at += p.length));
+  return png;
+}
+/** An image header: w × h, bit depth, colour type (2: RGB). */
+function ihdr(w: number, h: number, depth = 8, ctype = 2): Uint8Array {
+  const out = new Uint8Array(13);
+  const v = new DataView(out.buffer);
+  v.setUint32(0, w);
+  v.setUint32(4, h);
+  out.set([depth, ctype, 0, 0, 0], 8);
+  return out;
+}
+async function deflate(raw: Uint8Array): Promise<Uint8Array> {
+  const zlib = (await import("node:zlib" as string)) as { deflateSync(b: Uint8Array, o?: object): Uint8Array };
+  return zlib.deflateSync(raw, { level: 9 });
+}
+function dataUrl(png: Uint8Array): string {
+  let bin = "";
+  for (const b of png) bin += String.fromCharCode(b);
+  return `data:image/png;base64,${btoa(bin)}`;
+}
 
 describe("Markdown to PDF", () => {
   it("keeps the text, list numbers and every script the fonts cover", async () => {
@@ -449,43 +496,11 @@ describe("Hostile input (security review)", () => {
 
   /** A valid RGB PNG of w × h pixels in one colour (compresses to almost nothing). */
   async function solidPng(w: number, h: number, shade: number): Promise<string> {
-    const zlib = (await import("node:zlib" as string)) as { deflateSync(b: Uint8Array, o?: object): Uint8Array; crc32?: (b: Uint8Array) => number };
-    const crcTable = Array.from({ length: 256 }, (_, n) => {
-      let c = n;
-      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-      return c >>> 0;
-    });
-    const crc = (b: Uint8Array) => {
-      let c = 0xffffffff;
-      for (const x of b) c = crcTable[(c ^ x) & 0xff] ^ (c >>> 8);
-      return (c ^ 0xffffffff) >>> 0;
-    };
-    const chunk = (type: string, data: Uint8Array) => {
-      const out = new Uint8Array(12 + data.length);
-      const v = new DataView(out.buffer);
-      v.setUint32(0, data.length);
-      for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
-      out.set(data, 8);
-      v.setUint32(8 + data.length, crc(out.subarray(4, 8 + data.length)));
-      return out;
-    };
-    const ihdr = new Uint8Array(13);
-    const iv = new DataView(ihdr.buffer);
-    iv.setUint32(0, w);
-    iv.setUint32(4, h);
-    ihdr.set([8, 2, 0, 0, 0], 8);
     const row = new Uint8Array(1 + w * 3).fill(shade);
     row[0] = 0;
     const raw = new Uint8Array(row.length * h);
     for (let y = 0; y < h; y++) raw.set(row, y * row.length);
-    const idat = zlib.deflateSync(raw, { level: 9 });
-    const parts = [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", idat), chunk("IEND", new Uint8Array())];
-    const png = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-    let at = 0;
-    for (const p of parts) (png.set(p, at), (at += p.length));
-    let bin = "";
-    for (const b of png) bin += String.fromCharCode(b);
-    return `data:image/png;base64,${btoa(bin)}`;
+    return dataUrl(pngOf([["IHDR", ihdr(w, h)], ["IDAT", await deflate(raw)], ["IEND", new Uint8Array()]]));
   }
 
   it("embeds pictures only up to a total number of pixels; the rest keep their descriptions", async () => {
@@ -502,6 +517,41 @@ describe("Hostile input (security review)", () => {
     }
     expect(images).toBe(2);
     expect((await pageTexts(bytes)).join("\n")).toContain("Picture 3");
+  }, 60_000);
+
+  it("walks every PNG chunk for the pixel budget: a later header or animation frames do not get through", async () => {
+    // A 1 × 1 header followed by a 7000 × 7000 one: the decoder lets the later one win.
+    const big = new Uint8Array(1 + 7000 * 3);
+    const raw = new Uint8Array(big.length * 7000);
+    const idat = await deflate(raw);
+    const twoHeaders = pngOf([["IHDR", ihdr(1, 1)], ["IHDR", ihdr(7000, 7000)], ["IDAT", idat], ["IEND", new Uint8Array()]]);
+    expect(pngDecodeCost(twoHeaders)).toBeNull();
+    // An animation (acTL: 4 frames) decodes every frame.
+    const actl = new Uint8Array(8);
+    new DataView(actl.buffer).setUint32(0, 4);
+    expect(pngDecodeCost(pngOf([["IHDR", ihdr(10, 10)], ["acTL", actl], ["IDAT", new Uint8Array(1)], ["IEND", new Uint8Array()]]))).toBeNull();
+    // The header must come first; a list cut off before IEND is refused.
+    expect(pngDecodeCost(pngOf([["tEXt", new Uint8Array(4)], ["IHDR", ihdr(10, 10)], ["IEND", new Uint8Array()]]))).toBeNull();
+    expect(pngDecodeCost(pngOf([["IHDR", ihdr(10, 10)], ["IDAT", new Uint8Array(1)]]))).toBeNull();
+    // Bit depth and colour type count: 16-bit RGBA takes 8 bytes a pixel, twice an 8-bit one.
+    const end: [string, Uint8Array] = ["IEND", new Uint8Array()];
+    expect(pngDecodeCost(pngOf([["IHDR", ihdr(100, 100, 8, 6)], end]))).toBe(10_000);
+    expect(pngDecodeCost(pngOf([["IHDR", ihdr(100, 100, 16, 6)], end]))).toBe(20_000);
+    expect(pngDecodeCost(pngOf([["IHDR", ihdr(100, 100, 16, 2)], end]))).toBe(15_000);
+    expect(pngDecodeCost(pngOf([["IHDR", ihdr(100, 100, 1, 0)], end]))).toBe(10_000);
+    expect(pngDecodeCost(pngOf([["IHDR", ihdr(100, 100, 8, 5)], end]))).toBeNull();
+
+    // In a PDF: the crafted picture keeps its description and is not embedded.
+    const md = `![Crafted](${dataUrl(twoHeaders)})\n\n![Fine](${await solidPng(2, 2, 90)})`;
+    const bytes = await markdownToPdf(md, "crafted", fonts);
+    const doc = await PDFDocument.load(bytes);
+    let images = 0;
+    for (const [, o] of doc.context.enumerateIndirectObjects()) {
+      const dict = (o as { dict?: PDFDict }).dict;
+      if (dict && dict.get(PDFName.of("Subtype")) === PDFName.of("Image")) images++;
+    }
+    expect(images).toBe(1);
+    expect((await pageTexts(bytes)).join("\n")).toContain("Crafted");
   }, 60_000);
 
   it("lays out a table with thousands of columns quickly, keeping the first ones", async () => {

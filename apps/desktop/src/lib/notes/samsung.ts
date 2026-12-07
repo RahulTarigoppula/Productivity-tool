@@ -3,10 +3,13 @@
  *  which are found and kept when they read as real words. Formatting, handwriting, drawings and
  *  pictures cannot be read. */
 import JSZip from "jszip";
+import { readPartBytes } from "../../engines/office/ooxml";
 import { plainToMarkdown, tidy } from "./markdown";
 
-/** Largest part of the container that is searched for text. */
-const MAX_PART = 64 * 1024 * 1024;
+/** Limits on unpacking (exported so tests can lower them). `part`: largest part of the container
+ *  that is searched for text. `total`: most bytes unpacked from all parts together, as a crafted
+ *  file can hold many parts that each stay under the part limit. */
+export const SDOCX_LIMITS = { part: 64 * 1024 * 1024, total: 128 * 1024 * 1024 };
 /** Most text kept from one note. */
 const MAX_TEXT = 2_000_000;
 
@@ -144,16 +147,25 @@ export async function sdocxToMarkdown(bytes: Uint8Array, title: string): Promise
   const seen = new Set<string>();
   const texts: string[] = [];
   let total = 0;
+  let unpacked = 0;
   for (const name of names) {
     const f = zip.files[name];
+    // The declared size can lie, so it only skips parts early; the real limit is enforced while
+    // the part is unpacked, both per part and across all parts.
     const size = (f as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize ?? 0;
-    if (size > MAX_PART) continue;
-    let data: Uint8Array;
+    const budget = Math.min(SDOCX_LIMITS.part, SDOCX_LIMITS.total - unpacked);
+    if (budget <= 0) break;
+    if (size > budget) continue;
+    let data: Uint8Array | undefined;
     try {
-      data = await f.async("uint8array");
+      data = await readPartBytes(zip, name, budget);
     } catch {
+      // Too large or damaged. What was unpacked before the limit still counts against the total.
+      unpacked += budget;
       continue;
     }
+    if (!data) continue;
+    unpacked += data.length;
     for (const run of textIn(data)) {
       if (seen.has(run)) continue;
       seen.add(run);

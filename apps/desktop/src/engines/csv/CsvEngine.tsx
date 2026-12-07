@@ -569,7 +569,7 @@ export default function CsvEngine({ host }: { host: EngineHost }) {
       b("asc", "Sort A to Z by this column", <ArrowUpNarrowWide />, () => opsRef.current.sort(1), "d"),
       b("desc", "Sort Z to A by this column", <ArrowDownWideNarrow />, () => opsRef.current.sort(-1), "d"),
       b("filter", "Filter rows", <Filter />, () => setFilter((f) => (f === null ? "" : null)), "e", { active: filter !== null, shortcut: "Ctrl+F" }),
-      b("sheet", "Open in the spreadsheet editor: formulas, charts, pivot tables", <FileSpreadsheet />, () => void import("../../app/commands").then((m) => m.runCommand("csv.toWorkbook")), "f", { text: "Spreadsheet" }),
+      b("sheet", "Open in the spreadsheet editor: formulas, charts, pivot tables", <FileSpreadsheet />, () => void import("../../app/commands").then((m) => m.runCommand("csv.toWorkbook")), "f", { text: "Spreadsheet", overflow: true }),
       b("text", "Open as plain text", <FileText />, () => host.openAs("text"), "f", { overflow: true }),
     ]);
   }, [header, filter, host]);

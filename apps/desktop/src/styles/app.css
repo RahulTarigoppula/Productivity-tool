@@ -139,9 +139,19 @@ a { color: var(--accent); }
    padding leaves room for focus rings at the edges. */
 .toolbar > .tools { display: flex; align-items: center; gap: 2px; flex: 1 1 auto; min-width: 0; align-self: stretch; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding: 0 3px; margin: 0 4px 0 -3px; }
 .toolbar .tools::-webkit-scrollbar { display: none; }
-.toolbar .tools.fade-right { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
-.toolbar .tools.fade-left { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 24px), transparent); }
-.toolbar .tools.fade-left.fade-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent); }
+/* A narrow toolbar (a side panel open, a small window) shows icons only before anything has to
+   scroll, so no button is cut in half at the edge (#20). The names stay as tooltips and spoken
+   labels. */
+.toolbar { container-type: inline-size; container-name: toolbar; }
+@container toolbar (max-width: 720px) {
+  .toolbar .tools .icon-btn > span { display: none; }
+  .toolbar .tools .icon-btn:has(> span) { padding: 0 7px; }
+  .toolbar .tools .tb-divider { margin: 0 4px; }
+}
+@container toolbar (max-width: 470px) { .toolbar .export-label { display: none; } .toolbar .tools .tb-divider { width: 0; margin: 0 3px; } }
+.toolbar .tools.fade-right { -webkit-mask-image: linear-gradient(to right, #000 calc(var(--tb-cut, 100%) - 14px), transparent var(--tb-cut, 100%)); mask-image: linear-gradient(to right, #000 calc(var(--tb-cut, 100%) - 14px), transparent var(--tb-cut, 100%)); }
+.toolbar .tools.fade-left { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 14px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 14px), transparent); }
+.toolbar .tools.fade-left.fade-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 14px, #000 calc(var(--tb-cut, 100%) - 14px), transparent var(--tb-cut, 100%)); mask-image: linear-gradient(to right, transparent, #000 14px, #000 calc(var(--tb-cut, 100%) - 14px), transparent var(--tb-cut, 100%)); }
 .toolbar .group { display: flex; align-items: center; gap: 1px; flex: none; }
 .toolbar .tb-divider { width: 1px; height: 18px; background: var(--border); margin: 0 7px; flex: none; }
 .toolbar .title { color: var(--text-3); padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

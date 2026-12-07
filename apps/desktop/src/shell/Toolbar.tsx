@@ -72,6 +72,20 @@ export function Toolbar() {
     if (!el) return;
     const left = el.scrollLeft > 2, right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
     setEdges((e) => (e.left === left && e.right === right ? e : { left, right }));
+    // The fade ends where the first button that does not fit begins, so no button shows cut in
+    // half at the edge (#20); scrolling brings it in.
+    let cut = "";
+    if (right) {
+      const box = el.getBoundingClientRect();
+      for (const btn of Array.from(el.querySelectorAll<HTMLElement>("button"))) {
+        const r = btn.getBoundingClientRect();
+        if (r.width && r.right > box.right + 1) {
+          if (r.left > box.left) cut = `${Math.max(16, r.left - box.left)}px`;
+          break;
+        }
+      }
+    }
+    el.style.setProperty("--tb-cut", cut || "calc(100% - 14px)");
   };
   const update = useRef({ decide, measure, updateEdges });
   update.current = { decide, measure, updateEdges };

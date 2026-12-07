@@ -1,6 +1,6 @@
 /** File actions: open, create, save, close, auto-save, recovery, session restore and external changes. */
 import { platform } from "../platform";
-import { basename, dirname, extname, join, samePath, withExtension, resolveDocumentRef } from "../lib/paths";
+import { basename, dirname, extname, join, samePath, withExtension, resolveDocumentRef, documentFolder } from "../lib/paths";
 import { detectKind, kindFromName, KIND_LABEL, modernSaveFormat, type Kind } from "../lib/formats";
 import {
   getState, setState, updateTab, handles, tabBytes, knownMeta, toast, newId, savedTabs,
@@ -352,9 +352,11 @@ export function newTodoList() {
   return openBytes(freeName("To-do list", "md"), new TextEncoder().encode(`${head}\n- [ ] \n- [ ] \n`), { kind: "markdown", viewState: { anchor: head.length } });
 }
 
-/** A new sticky note: a short note, ready to type in. */
+/** A new sticky note: a short note shown as a coloured card, ready to type in. It is plain Markdown;
+ *  the first line, an HTML comment other apps do not show, holds its colour. */
 export function newStickyNote() {
-  return openBytes(freeName("Sticky note", "md"), new Uint8Array(), { kind: "markdown" });
+  const head = "<!-- sticky: yellow -->\n";
+  return openBytes(freeName("Sticky note", "md"), new TextEncoder().encode(head), { kind: "markdown", viewState: { anchor: head.length } });
 }
 
 /** "Base.ext", or "Base 2.ext" and so on when a tab already has that name. */
@@ -425,7 +427,7 @@ export function openLink(fromTab: Tab, target: string) {
     return;
   }
   const [rawPath, loc] = target.split("#");
-  const base = fromTab.path ? dirname(fromTab.path) : getState().workspace;
+  const base = documentFolder(fromTab, getState().workspace);
   if (!base) {
     toast("Save this file first so relative links have a folder to start from.");
     return;
@@ -778,10 +780,11 @@ async function renameNow(id: string, typed: string): Promise<boolean> {
       }
     }
   }
-  (await import("./compare")).comparedFileMoved(from, to);
+  // Recent and Pinned follow in the same step as the tab (nothing awaited in between).
   const recent = getState().recent.map((r) => (samePath(r.path, from) ? { ...r, path: to, kind } : r));
   const pinned = getState().pinned.map((p) => (samePath(p, from) ? to : p));
   setState({ recent, pinned });
+  (await import("./compare")).comparedFileMoved(from, to);
   void platform.stateSet("recent", JSON.stringify(recent)).catch(() => {});
   void platform.stateSet("pinned", JSON.stringify(pinned)).catch(() => {});
   filesChanged();

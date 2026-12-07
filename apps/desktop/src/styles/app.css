@@ -841,3 +841,39 @@ a { color: var(--accent); }
   .app-mark { width: 42px; height: 42px; border-radius: 12px; }
   .home h1 { font-size: 25px; }
 }
+
+/* Settings: "Keyboard shortcuts…" sits at the left of the dialog's buttons, as a quiet link. */
+.settings-dialog .acts .link-btn { margin-right: auto; border-color: transparent; background: none; color: var(--accent); padding-inline: 6px; }
+.settings-dialog .acts .link-btn:hover { background: var(--accent-soft); }
+/* A word naming a group of icon buttons ("Rotate ⟲ ⟳"), hidden with the tools' names when room is short. */
+.toolbar .tb-caption { font-size: 12.5px; color: var(--text-2); padding: 0 2px 0 6px; white-space: nowrap; user-select: none; }
+@container toolbar (max-width: 720px) { .toolbar .tools .tb-caption { display: none; } }
+@media (max-width: 599px) { .toolbar .tb-caption { display: none; } }
+
+/* Compare at phone width: one column. The names stack, marked − (left, the starting point) and + (right). */
+.compare-view.unified .compare-head { flex-basis: 100%; border-right: 0; padding: 4px 10px; }
+.compare-view.unified .compare-head.left { border-bottom: 1px solid var(--border); }
+.compare-view.unified .compare-head::before { flex: none; width: 16px; height: 16px; border-radius: 4px; display: inline-grid; place-items: center; font: 700 12px/1 var(--font-ui); color: var(--surface); }
+.compare-view.unified .compare-head.left::before { content: "−"; background: var(--danger); }
+.compare-view.unified .compare-head.right::before { content: "+"; background: var(--ok); }
+.compare-view .compare-unified .cm-deletedChunk { position: relative; }
+
+/* Sticky notes (#17): the note as a small coloured card on a quiet background. */
+div:has(> .cm-editor.sticky-note) { background: var(--chrome); overflow: auto; }
+.cm-editor.sticky-note {
+  height: auto; min-height: min(320px, calc(100% - 48px)); max-height: calc(100% - 48px);
+  width: min(440px, calc(100% - 32px)); margin: 24px auto;
+  background: var(--sticky-c); border-radius: 3px 3px 16px 3px;
+  box-shadow: 0 0 0 1px var(--sticky-edge), 0 1px 2px var(--sticky-edge), 0 14px 30px -14px rgba(0, 0, 0, 0.35);
+}
+.cm-editor.sticky-yellow { --sticky-c: var(--sticky-yellow); }
+.cm-editor.sticky-green { --sticky-c: var(--sticky-green); }
+.cm-editor.sticky-blue { --sticky-c: var(--sticky-blue); }
+.cm-editor.sticky-pink { --sticky-c: var(--sticky-pink); }
+.cm-editor.sticky-purple { --sticky-c: var(--sticky-purple); }
+.cm-editor.sticky-note .cm-scroller, .cm-editor.sticky-note .cm-gutters { background: transparent; }
+.cm-editor.sticky-note .cm-content { max-width: none; padding: 20px 24px 28px; }
+.cm-editor.sticky-note .cm-sticky-marker { height: 0; }
+.cm-editor.sticky-note .cm-sticky-prompt { color: var(--text-3); pointer-events: none; }
+@media (max-width: 599px) { .cm-editor.sticky-note { margin: 16px auto; max-height: calc(100% - 32px); } }
+.toolbar .icon-btn svg.swatch { width: 18px; height: 18px; }

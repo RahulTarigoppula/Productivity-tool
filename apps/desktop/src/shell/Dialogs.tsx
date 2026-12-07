@@ -106,6 +106,9 @@ function Settings() {
           <Row label="Theme" help="Match this device, or choose.">
             <Segmented label="Theme" value={s.theme} onChange={(v) => void updateSettings({ theme: v })} options={[{ value: "system", label: "System" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }]} />
           </Row>
+          <Row label="Density" help="Compact fits more on the screen.">
+            <Segmented label="Density" value={s.density} onChange={(v) => void updateSettings({ density: v })} options={[{ value: "comfortable", label: "Comfortable" }, { value: "compact", label: "Compact" }]} />
+          </Row>
         </div>
         <div className="settings-group">
           <div className="group-title">Saving</div>
@@ -124,8 +127,14 @@ function Settings() {
           </Row>
           <Row label="Line numbers in code" help="Notes stay clean either way.">{flag("lineNumbers", "Line numbers in code")}</Row>
           <Row label="Wrap long lines in code" help="Notes always wrap.">{flag("wordWrapCode", "Wrap long lines in code")}</Row>
+          <Row label="Tab size" help="Spaces per indent in new files. Files keep their own.">
+            <Segmented label="Tab size" value={[2, 4, 8].includes(s.tabSize) ? s.tabSize : 4} onChange={(v) => void updateSettings({ tabSize: v })} options={[{ value: 2, label: "2" }, { value: 4, label: "4" }, { value: 8, label: "8" }]} />
+          </Row>
         </div>
-        <div className="acts"><button className="btn primary" onClick={closeDialog}>Done</button></div>
+        <div className="acts">
+          <button className="btn link-btn" onClick={() => setState({ dialog: null, palette: { open: true, query: "?" } })}>Keyboard shortcuts…</button>
+          <button className="btn primary" onClick={closeDialog}>Done</button>
+        </div>
       </div>
     </Overlay>
   );

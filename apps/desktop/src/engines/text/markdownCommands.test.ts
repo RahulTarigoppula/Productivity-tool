@@ -2,7 +2,7 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { setHeading, toggleLinePrefix, insertLink, insertBlock, toggleWrap, exitListOnEmptyItem, tableNextCell, tableEnter, tableCells } from "./markdownCommands";
+import { setHeading, toggleLinePrefix, insertLink, insertBlock, toggleWrap, exitListOnEmptyItem, tableNextCell, tableEnter, tableCells, noteIndent } from "./markdownCommands";
 
 // jsdom has no layout; the editor measures text on the next frame.
 const noRects = () => Object.assign([], { item: () => null }) as unknown as DOMRectList;
@@ -159,5 +159,39 @@ describe("Markdown commands", () => {
     toggleWrap(v, "**");
     v.dispatch(v.state.replaceSelection(" normal"));
     expect(v.state.doc.toString()).toBe("**bold** normal");
+  });
+});
+
+describe("Tab in a note (#14)", () => {
+  const md = async () => (await import("@codemirror/lang-markdown")).markdown();
+  async function mdView(doc: string, anchor: number, head = anchor) {
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const v = new EditorView({ parent, state: EditorState.create({ doc, selection: { anchor, head }, extensions: [await md()] }) });
+    views.push(v);
+    return v;
+  }
+  it("indents list and task lines, and out again with Shift+Tab", async () => {
+    for (const doc of ["- one\n- two", "- [ ] one\n- [ ] two", "1. one\n2. two", "- one\n- "]) {
+      const v = await mdView(doc, doc.length);
+      expect(noteIndent(v, 1)).toBe(true);
+      const second = v.state.doc.line(2).text;
+      expect(second.startsWith(" ") || second.startsWith("\t")).toBe(true);
+      expect(noteIndent(v, -1)).toBe(true);
+      expect(v.state.doc.toString()).toBe(doc);
+    }
+  });
+  it("leaves a paragraph alone, so it never becomes a code block", async () => {
+    for (const doc of ["Just a paragraph.", "# Heading", "> quote", "- item\nplain text"]) {
+      const v = await mdView(doc, 0, doc.length);
+      expect(noteIndent(v, 1)).toBe(false);
+      expect(v.state.doc.toString()).toBe(doc);
+    }
+  });
+  it("indents code inside a fenced block", async () => {
+    const doc = "```js\nlet a = 1;\n```\n";
+    const v = await mdView(doc, 8);
+    expect(noteIndent(v, 1)).toBe(true);
+    expect(v.state.doc.line(2).text).toMatch(/^\s+let a/);
   });
 });

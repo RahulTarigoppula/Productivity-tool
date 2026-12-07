@@ -1,6 +1,8 @@
 /** Formatting commands that insert Markdown syntax (the file stays plain Markdown). */
 import { EditorSelection, type ChangeSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
+import { indentMore, indentLess } from "@codemirror/commands";
+import { syntaxTree } from "@codemirror/language";
 
 export function toggleWrap(view: EditorView, mark: string): boolean {
   let { state } = view;
@@ -149,6 +151,39 @@ export function exitListOnEmptyItem(view: EditorView): boolean {
   if (!LIST_LINE.test(prev) && !/^\s+\S/.test(prev)) return false;
   view.dispatch({ changes: { from: line.from, to: line.to, insert: "\n" }, selection: { anchor: line.from + 1 }, scrollIntoView: true, userEvent: "input" });
   return true;
+}
+
+/** A list or task line, including one just started ("- " or "1." with nothing after it yet). */
+const ITEM_LINE = /^\s*([-*+]|\d{1,9}[.)])(\s|$)/;
+
+/** Whether a position is inside a fenced code block (``` … ```). */
+function inFencedCode(view: EditorView, pos: number): boolean {
+  for (let n: ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]> | null = syntaxTree(view.state).resolveInner(pos, 1); n; n = n.parent) {
+    if (n.name === "FencedCode") return true;
+  }
+  return false;
+}
+
+/** Tab and Shift+Tab in a note: list and task lines move in or out a level (a nested list), and
+ *  code inside a fenced block indents as in a code editor. On any other line nothing happens and
+ *  false is returned: four spaces before a paragraph would turn it into a code block. */
+export function noteIndent(view: EditorView, dir: 1 | -1): boolean {
+  const { state } = view;
+  let any = false;
+  for (const r of state.selection.ranges) {
+    for (let n = state.doc.lineAt(r.from).number, last = state.doc.lineAt(r.to).number; n <= last; n++) {
+      const line = state.doc.line(n);
+      if (!line.text.trim()) {
+        // An empty line in a code block indents (where the code will be typed).
+        if (inFencedCode(view, line.from)) any = true;
+        continue;
+      }
+      if (!ITEM_LINE.test(line.text) && !inFencedCode(view, line.from + (line.text.length - line.text.trimStart().length))) return false;
+      any = true;
+    }
+  }
+  if (!any) return false;
+  return dir > 0 ? indentMore(view) : indentLess(view);
 }
 
 // ---------- tables ----------

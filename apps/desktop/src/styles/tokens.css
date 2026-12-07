@@ -58,6 +58,9 @@
   --diff-add-line: rgba(33, 138, 79, 0.06);
   --diff-add-word: rgba(33, 138, 79, 0.2);
   --diff-del-line: rgba(196, 49, 75, 0.06);
+  /* Sticky notes: the card colours (text stays --text). */
+  --sticky-yellow: #fff3b0; --sticky-green: #dcf3d2; --sticky-blue: #d9eafc; --sticky-pink: #fcdde9; --sticky-purple: #e8defc;
+  --sticky-edge: rgba(60, 50, 0, 0.10);
   --diff-del-word: rgba(196, 49, 75, 0.2);
   --diff-gap: rgba(20, 20, 40, 0.13);
 
@@ -125,6 +128,8 @@
   --diff-add-line: rgba(76, 194, 131, 0.11);
   --diff-add-word: rgba(76, 194, 131, 0.27);
   --diff-del-line: rgba(255, 107, 129, 0.11);
+  --sticky-yellow: #3d3720; --sticky-green: #223a2a; --sticky-blue: #1f3148; --sticky-pink: #432636; --sticky-purple: #342a4d;
+  --sticky-edge: rgba(255, 255, 255, 0.08);
   --diff-del-word: rgba(255, 107, 129, 0.27);
   --diff-gap: rgba(255, 255, 255, 0.11);
   --k-csv: #4fc28a;

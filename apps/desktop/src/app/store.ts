@@ -89,7 +89,8 @@ export interface State {
   pinned: string[];
   settings: Settings;
   /** compareFrom: the palette is choosing the file to compare this tab with. */
-  palette: { open: boolean; query: string; compareFrom?: string };
+  /** picker: the palette lists one set of choices (a file's language, the text tools). */
+  palette: { open: boolean; query: string; compareFrom?: string; picker?: "language" | "textTools" };
   dialog: null | { kind: "export" | "settings" | "signature" | "about" | "newFile" };
   focusMode: boolean;
   toasts: Toast[];

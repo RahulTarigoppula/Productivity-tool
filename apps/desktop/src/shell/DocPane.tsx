@@ -112,6 +112,7 @@ function EngineMount({ tab }: { tab: Tab }) {
     () => ({
       tabId: tab.id,
       path: tab.path,
+      convertedFrom: tab.convertedFrom,
       name: tab.name,
       kind: tab.kind,
       bytes: tabBytes.get(tab.id) ?? new Uint8Array(),
@@ -138,6 +139,7 @@ function EngineMount({ tab }: { tab: Tab }) {
   );
   // Keep host path/name current without remounting (after Save As).
   host.path = tab.path;
+  host.convertedFrom = tab.convertedFrom;
   host.name = tab.name;
   return (
     <EngineBoundary tab={tab}>

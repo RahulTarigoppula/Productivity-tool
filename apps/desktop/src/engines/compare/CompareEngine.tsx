@@ -9,10 +9,10 @@ import { defaultKeymap, history, historyKeymap, indentWithTab, undo, redo } from
 import { syntaxHighlighting } from "@codemirror/language";
 import { search, searchKeymap, openSearchPanel, highlightSelectionMatches } from "@codemirror/search";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { MergeView } from "@codemirror/merge";
-import { ArrowDown, ArrowUp, FoldVertical, WrapText, Lock } from "lucide-react";
+import { MergeView, unifiedMergeView, getChunks, type Chunk } from "@codemirror/merge";
+import { ArrowDown, ArrowUp, ArrowLeftRight, FoldVertical, WrapText, Lock } from "lucide-react";
 import type { EngineHost, Command, ToolbarItem } from "../../app/editor-api";
-import { compareSpec, registerCompareControl, type SideName, type CompareSide } from "../../app/compare";
+import { compareSpec, registerCompareControl, swapCompare, type SideName, type CompareSide } from "../../app/compare";
 import { useStore, getState } from "../../app/store";
 import { ask } from "../../app/dialogs";
 import { openPalette } from "../../app/commands";
@@ -28,6 +28,19 @@ import { compareTheme } from "./theme";
 /** Above this, neither side gets syntax colours (keeps typing and scrolling smooth). */
 const NO_SYNTAX = 1_000_000;
 const SIDES: SideName[] = ["left", "right"];
+/** Narrower than this, the two texts are shown as one, the left side's lines inside the right's. */
+const NARROW = "(max-width: 599px)";
+
+/** What the view needs of the two editors, side by side or as one. In the one-column view the left
+ *  side's editor is not shown: its text is drawn inside the right side's, where it differs. */
+interface Merge {
+  a: EditorView;
+  b: EditorView;
+  dom: HTMLElement;
+  readonly chunks: readonly Chunk[];
+  collapse(on: boolean): void;
+  destroy(): void;
+}
 const PHRASES = {
   Find: "Find",
   Replace: "Replace with",
@@ -76,6 +89,19 @@ export default function CompareEngine({ host }: { host: EngineHost }) {
   const [headHost, setHeadHost] = useState<HTMLElement | null>(null);
   const [dirty, setDirty] = useState({ left: false, right: false });
   const [same, setSame] = useState<string | null>(null);
+  // Swapping sides or going to and from phone width builds the view again; unsaved edits of each
+  // side are carried over (see the effect's cleanup), and so are wrap and hidden unchanged lines.
+  const [gen, setGen] = useState(0);
+  const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(NARROW);
+    const on = () => setNarrow(mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+  const carry = useRef<Partial<Record<SideName, string>>>({});
+  const swapping = useRef(false);
+  const prefs = useRef({ wrapOn: true, collapsed: false });
   const hasRevert = !!spec && (!spec.left.readonlyReason || !spec.right.readonlyReason);
   // A compared file renamed elsewhere: the names above the sides follow.
   const [, setRenamed] = useState(0);
@@ -110,10 +136,14 @@ export default function CompareEngine({ host }: { host: EngineHost }) {
     const big = Math.max(decoded.left.text.length, decoded.right.text.length) > NO_SYNTAX;
     const wrap = new Compartment();
     const lang = new Compartment();
-    let wrapOn = true;
-    let collapsed = false;
-    /** The side the keyboard was last on: navigation, find and undo work there. */
-    let focused: SideName = readOnly.right && !readOnly.left ? "left" : "right";
+    let wrapOn = prefs.current.wrapOn;
+    let collapsed = prefs.current.collapsed;
+    const collapseConf = (on: boolean) => (on ? { margin: 3, minSize: 6 } : undefined);
+    /** The side the keyboard was last on: navigation, find and undo work there. In the one-column
+     *  view only the right side is shown. */
+    let focused: SideName = readOnly.right && !readOnly.left && !narrow ? "left" : "right";
+    const carried = carry.current;
+    carry.current = {};
     const dirtyNow = { left: false, right: false };
     const baseline = {} as Record<SideName, Text>;
     const lastSerialized: Partial<Record<SideName, Text>> = {};
@@ -150,7 +180,7 @@ export default function CompareEngine({ host }: { host: EngineHost }) {
       baseTheme,
       compareTheme,
       font.current.of(EditorView.theme({ ".cm-scroller": { fontSize: `${getState().settings.fontSize}px` } })),
-      wrap.of(EditorView.lineWrapping),
+      wrap.of(wrapOn ? EditorView.lineWrapping : []),
       lang.of([]),
       EditorView.updateListener.of((u) => {
         if (u.focusChanged && u.view.hasFocus) focused = side;
@@ -164,32 +194,96 @@ export default function CompareEngine({ host }: { host: EngineHost }) {
     ];
 
     const revertLabel = readOnly.right ? "Copy this change to the left side" : "Copy this change to the right side";
-    const mv = new MergeView({
-      a: { doc: decoded.left.text, extensions: editor("left") },
-      b: { doc: decoded.right.text, extensions: editor("right") },
-      parent: ref.current,
-      gutter: true,
-      highlightChanges: true,
-      revertControls: hasRevert ? (readOnly.right ? "b-to-a" : "a-to-b") : undefined,
-      renderRevertControl: () => {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "compare-revert";
-        b.title = revertLabel;
-        b.setAttribute("aria-label", revertLabel);
-        b.textContent = readOnly.right ? "←" : "→";
-        return b;
-      },
-      // No scan limit: with one, changes spread over a long file come out as one block from the
-      // first change to the last. A time limit keeps very different texts from taking long instead.
-      diffConfig: { timeout: 2000 },
-    });
-    // While typing, only the changed stretch is compared again; it must never hold up a key press.
-    mv.reconfigure({ diffConfig: { timeout: 250 } });
+    let mv: Merge;
+    if (!narrow) {
+      const m = new MergeView({
+        a: { doc: decoded.left.text, extensions: editor("left") },
+        b: { doc: decoded.right.text, extensions: editor("right") },
+        parent: ref.current,
+        gutter: true,
+        highlightChanges: true,
+        collapseUnchanged: collapseConf(collapsed),
+        revertControls: hasRevert ? (readOnly.right ? "b-to-a" : "a-to-b") : undefined,
+        renderRevertControl: () => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "compare-revert";
+          b.title = revertLabel;
+          b.setAttribute("aria-label", revertLabel);
+          b.textContent = readOnly.right ? "←" : "→";
+          return b;
+        },
+        // No scan limit: with one, changes spread over a long file come out as one block from the
+        // first change to the last. A time limit keeps very different texts from taking long instead.
+        diffConfig: { timeout: 2000 },
+      });
+      // While typing, only the changed stretch is compared again; it must never hold up a key press.
+      m.reconfigure({ diffConfig: { timeout: 250 } });
+      mv = { a: m.a, b: m.b, dom: m.dom, get chunks() { return m.chunks; }, collapse: (on) => m.reconfigure({ collapseUnchanged: collapseConf(on) }), destroy: () => m.destroy() };
+      baseline.left = mv.a.state.doc;
+      baseline.right = mv.b.state.doc;
+    } else {
+      // One column: the right side, with the left side's lines shown where they differ.
+      const a = new EditorView({ state: EditorState.create({ doc: decoded.left.text, extensions: editor("left") }) });
+      baseline.left = a.state.doc;
+      if (carried.left != null) a.dispatch({ changes: { from: 0, to: a.state.doc.length, insert: carried.left } });
+      const unified = new Compartment();
+      const restore = "Put the left side's text back here";
+      const conf = (on: boolean) =>
+        unifiedMergeView({
+          original: a.state.doc,
+          gutter: true,
+          highlightChanges: true,
+          syntaxHighlightDeletions: !big,
+          collapseUnchanged: collapseConf(on),
+          diffConfig: { timeout: 1000 },
+          // One button per change, where the right side can be edited: back to the left side's text.
+          mergeControls: (type, action) => {
+            if (type === "accept" || readOnly.right) {
+              const none = document.createElement("span");
+              none.hidden = true;
+              return none;
+            }
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "compare-revert";
+            b.title = restore;
+            b.setAttribute("aria-label", restore);
+            b.textContent = "Use left";
+            b.onmousedown = action;
+            // From the keyboard (Enter or Space) there is no mouse press.
+            b.onclick = (e) => e.detail === 0 && action(e);
+            return b;
+          },
+        });
+      const dom = document.createElement("div");
+      dom.className = "cm-mergeView compare-unified";
+      ref.current.appendChild(dom);
+      const b = new EditorView({ parent: dom, state: EditorState.create({ doc: decoded.right.text, extensions: [editor("right"), unified.of(conf(collapsed))] }) });
+      baseline.right = b.state.doc;
+      mv = {
+        a,
+        b,
+        dom,
+        get chunks() {
+          return getChunks(b.state)?.chunks ?? [];
+        },
+        collapse: (on) => b.dispatch({ effects: unified.reconfigure(conf(on)) }),
+        destroy: () => {
+          b.destroy();
+          a.destroy();
+          dom.remove();
+        },
+      };
+    }
     viewsRef.current = { a: mv.a, b: mv.b };
-    baseline.left = mv.a.state.doc;
-    baseline.right = mv.b.state.doc;
     const view = (side: SideName) => (side === "left" ? mv.a : mv.b);
+    // Unsaved edits from before the view was built again.
+    for (const side of SIDES) {
+      const t = carried[side];
+      const v = view(side);
+      if (t != null && (side === "right" || !narrow) && t !== v.state.doc.toString()) v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: t } });
+    }
 
     // The two names sit at the top of the shared scroll, so they line up with their sides.
     const head = document.createElement("div");
@@ -222,8 +316,9 @@ export default function CompareEngine({ host }: { host: EngineHost }) {
       // One spoken item: the number of changes, or which change the cursor is on.
       const where = at >= 0 ? `Change ${at + 1} of ${sum.total}` : countText(sum);
       host.setStatus([
-        { id: "changes", text: where, title: breakdownText(sum) || "The two texts are the same", live: true },
-        ...(sum.total ? [{ id: "kinds", text: breakdownText(sum) }] : []),
+        // At phone width only the number of changes shows (at the right, where there is room).
+        { id: "changes", text: where, title: breakdownText(sum) || "The two texts are the same", live: true, ...(narrow ? { align: "right" as const } : {}) },
+        ...(sum.total ? [{ id: "kinds", text: breakdownText(sum), title: `What ${spec!.right.label} (right) has compared with ${spec!.left.label} (left)` }] : []),
         { id: "pos", text: `${focused === "left" ? "Left" : "Right"}: line ${line.number}, column ${head - line.from + 1}`, onClick: () => openPalette(":") },
       ]);
       if (!lastSummary || lastSummary.total !== sum.total) {
@@ -260,12 +355,12 @@ export default function CompareEngine({ host }: { host: EngineHost }) {
     }
 
     function toggleCollapse() {
-      collapsed = !collapsed;
-      mv.reconfigure({ collapseUnchanged: collapsed ? { margin: 3, minSize: 6 } : undefined });
+      collapsed = prefs.current.collapsed = !collapsed;
+      mv.collapse(collapsed);
       setToolbar();
     }
     function toggleWrap() {
-      wrapOn = !wrapOn;
+      wrapOn = prefs.current.wrapOn = !wrapOn;
       for (const v of [mv.a, mv.b]) v.dispatch({ effects: wrap.reconfigure(wrapOn ? EditorView.lineWrapping : []) });
       setToolbar();
     }
@@ -276,11 +371,20 @@ export default function CompareEngine({ host }: { host: EngineHost }) {
         t("next", "Next change", <ArrowDown />, () => go(1), "nav", { shortcut: "F7", text: "Next" }),
         t("collapse", "Hide unchanged lines", <FoldVertical />, toggleCollapse, "view", { active: collapsed }),
         t("wrap", "Wrap long lines", <WrapText />, toggleWrap, "view", { active: wrapOn }),
+        t("swap", "Swap sides", <ArrowLeftRight />, swap, "swap", { text: "Swap sides" }),
       ]);
     }
     setToolbar();
 
+    /** The left side goes right and the right side left; unsaved edits stay with their files. */
+    function swap() {
+      swapping.current = true;
+      swapCompare(host.tabId);
+      setGen((g) => g + 1);
+    }
+
     const commands: Command[] = [
+      { id: "compare.swap", title: "Swap sides", group: "Compare", run: swap },
       { id: "compare.next", title: "Next change", group: "Compare", shortcut: "F7", run: () => go(1) },
       { id: "compare.prev", title: "Previous change", group: "Compare", shortcut: "Shift+F7", run: () => go(-1) },
       { id: "compare.collapse", title: "Hide or show unchanged lines", group: "Compare", run: toggleCollapse },
@@ -372,17 +476,31 @@ export default function CompareEngine({ host }: { host: EngineHost }) {
       requestAnimationFrame(() => v.dispatch({ effects: EditorView.scrollIntoView(v.state.selection.main.head, { y: "center" }) }));
       updateStatus();
     }
+    // The keyboard goes to that side once the view is shown (F7 and typing work at once), unless
+    // something else has it meanwhile (a dialog, the palette, a field).
+    const focusRaf = requestAnimationFrame(() => {
+      if (getState().activeId !== host.tabId) return;
+      const a = document.activeElement as HTMLElement | null;
+      const elsewhere = a && a !== document.body && !a.closest(".tabrow, .toolbar, section.doc-pane[hidden]") && !ref.current?.contains(a);
+      if (!elsewhere) view(focused).focus();
+    });
 
     return () => {
+      cancelAnimationFrame(focusRaf);
+      // Edits not saved yet go to the view built next (swapped sides, or another width).
+      const keep: Partial<Record<SideName, string>> = {};
+      for (const side of SIDES) if (dirtyNow[side]) keep[side] = view(side).state.doc.toString();
+      carry.current = swapping.current ? { left: keep.right, right: keep.left } : keep;
+      swapping.current = false;
       clearTimeout(statusTimer);
       unregister();
       viewsRef.current = null;
       setHeadHost(null);
       mv.destroy();
     };
-    // One merge view per mount; the font size is applied below.
+    // One merge view per mount, swap or change of width; the font size is applied below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [gen, narrow]);
 
   useEffect(() => {
     const v = viewsRef.current;
@@ -400,12 +518,12 @@ export default function CompareEngine({ host }: { host: EngineHost }) {
     );
   }
   return (
-    <div className={`compare-view ${hasRevert ? "with-revert" : ""}`} ref={ref}>
+    <div className={`compare-view ${hasRevert && !narrow ? "with-revert" : ""} ${narrow ? "unified" : ""}`} ref={ref}>
       {headHost &&
         createPortal(
           <>
             <Head side={spec.left} which="left" dirty={dirty.left} />
-            {hasRevert && <span className="compare-gap" aria-hidden />}
+            {hasRevert && !narrow && <span className="compare-gap" aria-hidden />}
             <Head side={spec.right} which="right" dirty={dirty.right} />
             {same && <div className="compare-same" role="note">{same}</div>}
           </>,

@@ -40,7 +40,7 @@ export function Toolbar() {
   const [collapsed, setCollapsed] = useState(false);
   const collapsedRef = useRef(false);
   const hasOverflow = items.some((i) => i.overflow);
-  const toolSet = items.map((i) => `${i.id}:${i.text ?? ""}:${i.overflow ? 1 : 0}`).join();
+  const toolSet = items.map((i) => `${i.id}:${i.text ?? ""}:${i.caption ?? ""}:${i.overflow ? 1 : 0}`).join();
   const width = useRef(0);
   const setCollapsedTo = (v: boolean) => {
     if (collapsedRef.current === v) return;
@@ -180,6 +180,7 @@ export function Toolbar() {
           <Fragment key={gi}>
             {gi > 0 && <span className={`tb-divider ${g.every((i) => i.overflow) ? "overflow-item" : ""}`} />}
             <div className="group">
+              {g[0].caption && <span className="tb-caption" aria-hidden>{g[0].caption}</span>}
               {g.map((it) => (
                 <button
                   key={it.id}

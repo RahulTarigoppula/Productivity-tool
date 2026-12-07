@@ -15,18 +15,19 @@ import { decodeText, encodeText, describeFormat, canEncode, type TextFormat } fr
 import { useStore, getState } from "../../app/store";
 import { baseTheme, proseTheme, highlight } from "./theme";
 import { livePreview, livePreviewTheme } from "./livePreview";
-import { toggleWrap, setHeading, toggleLinePrefix, insertLink, insertBlock, exitListOnEmptyItem, tableNextCell, tableEnter } from "./markdownCommands";
+import { toggleWrap, setHeading, toggleLinePrefix, insertLink, insertBlock, exitListOnEmptyItem, tableNextCell, tableEnter, noteIndent } from "./markdownCommands";
 import { detectLanguage, loadLanguage, ALL_LANGUAGES, detectIndent } from "./language";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { slashCompletions } from "./slashCommands";
 import { toggleTask, toggleTodoDone, todoTxt } from "./tasks";
 import { isTodoTxtName } from "../../lib/notes/tasks";
-import { TEXT_TOOLS, type TextTool } from "../../lib/textTools";
+import { TEXT_TOOLS, toolDone, type TextTool } from "../../lib/textTools";
 import { selectionBar } from "./selectionBar";
+import { stickyNote, stickyColour, setStickyColour, toggleSticky, STICKY_COLOURS, STICKY_NAMES, type StickyColour } from "./sticky";
 import { platform } from "../../platform";
-import { dirname, relative, resolveDocumentRef } from "../../lib/paths";
+import { documentFolder, relative, resolveDocumentRef } from "../../lib/paths";
 import { openMenu } from "../../shell/Menu";
-import { openPalette } from "../../app/commands";
+import { openPalette, openPicker } from "../../app/commands";
 
 const LARGE = 5_000_000;
 /** Above this, a note is not parsed as Markdown while typing (re-parsing 1.5 MB on every key made
@@ -83,22 +84,36 @@ function countWords(text: string): number {
  *  joined with a space, so a word never spans two lines. */
 function countDocWords(doc: EditorState["doc"]): number {
   let n = 0;
-  for (const it = doc.iterLines(); !it.next().done; ) {
-    const m = it.value.match(WORD);
-    if (m) n += m.length;
-  }
+  for (const it = doc.iterLines(); !it.next().done; ) n += lineWords(it.value);
   return n;
+}
+
+/** Words on one line. A line that is only an HTML comment (a sticky note's colour) is not read. */
+function lineWords(text: string): number {
+  if (text.startsWith("<!--") && /^<!--.*-->\s*$/.test(text)) return 0;
+  const m = text.match(WORD);
+  return m ? m.length : 0;
 }
 
 /** Words on the lines from..to (line by line, as countDocWords counts them). */
 function countRangeWords(doc: EditorState["doc"], from: number, to: number): number {
   let n = 0;
-  for (let ln = doc.lineAt(from).number, last = doc.lineAt(to).number; ln <= last; ln++) {
-    const m = doc.line(ln).text.match(WORD);
-    if (m) n += m.length;
-  }
+  for (let ln = doc.lineAt(from).number, last = doc.lineAt(to).number; ln <= last; ln++) n += lineWords(doc.line(ln).text);
   return n;
 }
+
+const SWATCH: Record<StickyColour, string> = { yellow: "#f2c94c", green: "#62c370", blue: "#5aa2ea", pink: "#ee7aa6", purple: "#a385ea" };
+/** A colour dot for the sticky note's colour buttons. */
+function Swatch({ colour }: { colour: StickyColour }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden className="swatch">
+      <circle cx="12" cy="12" r="7.5" style={{ fill: SWATCH[colour], stroke: "var(--border-strong)" }} strokeWidth="1" />
+    </svg>
+  );
+}
+
+/** Tab on a paragraph explains itself once per session. */
+let tabHinted = false;
 
 /** Documents above this size get their word count after a pause in typing, not on every key. */
 const WORDS_SYNC_LIMIT = 200_000;
@@ -123,13 +138,13 @@ export default function TextEngine({ host }: { host: EngineHost }) {
   const wrapOn = useRef(isMd || settings.wordWrapCode);
   const previewOpen = useRef(false);
 
-  // Resolve images in Markdown relative to the file's folder.
+  // Resolve images in Markdown relative to the file's folder (for a converted note, the export's).
   const resolveImage = async (src: string): Promise<string | null> => {
     // Remote images are never loaded (privacy: a document must not report that it was opened).
     if (/^data:image\//i.test(src)) return src;
     const cached = imageCache.current.get(src);
     if (cached) return cached;
-    const base = host.path ? dirname(host.path) : getState().workspace;
+    const base = documentFolder(host, getState().workspace);
     if (!base) return null;
     let target: string | null;
     try {
@@ -263,6 +278,13 @@ export default function TextEngine({ host }: { host: EngineHost }) {
     };
     const indentLabel = indent.unit === "\t" ? "Tabs" : `${indent.size} spaces`;
 
+    const tabHint = () => {
+      if (!tabHinted) {
+        tabHinted = true;
+        host.toast("Tab moves list items in and out. Paragraphs stay as they are. To leave the note, press Esc, then Tab.");
+      }
+      return true;
+    };
     let outlineTimer = 0;
     const view = new EditorView({
       parent: ref.current!,
@@ -302,13 +324,17 @@ export default function TextEngine({ host }: { host: EngineHost }) {
           }),
           isMd ? placeholder("Start writing, or type / for headings, lists, tables and more…") : [],
           isMd ? selectionBar : [],
+          // A note whose first line is <!-- sticky: yellow --> shows as a coloured card.
+          isMd ? stickyNote : [],
           c.indent.of([indentUnit.of(indent.unit), EditorState.tabSize.of(indent.size)]),
           // Lists and tables come before the Markdown keymap's own Enter and the Tab that indents.
           isMd
             ? Prec.highest(
                 keymap.of([
                   { key: "Enter", run: (v: EditorView) => tableEnter(v) || exitListOnEmptyItem(v) },
-                  { key: "Tab", run: (v: EditorView) => tableNextCell(v, 1), shift: (v: EditorView) => tableNextCell(v, -1) },
+                  // Tab moves list items in or out a level; on a paragraph it changes nothing, as four
+                  // spaces there would make it a code block (Esc, then Tab, still leaves the note).
+                  { key: "Tab", run: (v: EditorView) => tableNextCell(v, 1) || noteIndent(v, 1) || tabHint(), shift: (v: EditorView) => tableNextCell(v, -1) || noteIndent(v, -1) || true },
                 ]),
               )
             : [],
@@ -321,6 +347,7 @@ export default function TextEngine({ host }: { host: EngineHost }) {
               ? [
                   { key: "Mod-b", run: (v: EditorView) => toggleWrap(v, "**") },
                   { key: "Mod-i", run: (v: EditorView) => toggleWrap(v, "*") },
+                  { key: "Mod-Shift-x", run: (v: EditorView) => toggleWrap(v, "~~") },
                   { key: "Mod-Shift-k", run: (v: EditorView) => insertLink(v) },
                   { key: "Mod-Alt-1", run: (v: EditorView) => setHeading(v, 1) },
                   { key: "Mod-Alt-2", run: (v: EditorView) => setHeading(v, 2) },
@@ -370,6 +397,8 @@ export default function TextEngine({ host }: { host: EngineHost }) {
             }
             if (u.docChanged) trackWords(u);
             if (u.docChanged || u.selectionSet) updateStatus(u.state);
+            // A sticky note's colour changed (or the note became one): its toolbar follows.
+            if (isMd && u.docChanged && stickyColour(u.startState) !== stickyColour(u.state)) setToolbar();
           }),
         ],
       }),
@@ -401,12 +430,9 @@ export default function TextEngine({ host }: { host: EngineHost }) {
       void loadLanguage(d).then((lang) => lang && view.dispatch({ effects: c.lang.reconfigure(lang) }));
       updateStatus(view.state);
     }
+    /** Every language, found by typing its name; the current one is marked. */
     function chooseLanguage() {
-      const common = ["Plain text", "JavaScript", "TypeScript", "Python", "JSON", "YAML", "TOML", "HTML", "CSS", "Markdown", "Rust", "Go", "Java", "C#", "C++", "C", "Shell", "PowerShell", "SQL", "XML", "PHP", "Ruby"];
-      const items = common.map((name) => ({ label: name, run: () => setLang(name) }));
-      // Every other language (143 in all), found by typing its name.
-      items.push({ label: `More languages (${ALL_LANGUAGES.length})…`, run: () => openPalette(">Language: ") });
-      openMenu(window.innerWidth - 260, window.innerHeight - 40 - Math.min(items.length * 30, window.innerHeight * 0.7), items);
+      openPicker("language");
     }
     function chooseEncoding() {
       const f = formatRef.current;
@@ -439,11 +465,14 @@ export default function TextEngine({ host }: { host: EngineHost }) {
       try {
         const changes = targets.map((r) => ({ ...r, insert: tool.run(state.sliceDoc(r.from, r.to)) }));
         if (changes.every((c, i) => c.insert === state.sliceDoc(targets[i].from, targets[i].to))) {
-          host.toast(`${tool.title}: nothing to change.`);
+          host.toast(tool.none ?? `${tool.title}: nothing to change.`);
           return;
         }
         view.dispatch({ changes, userEvent: "input", scrollIntoView: true });
-        host.toast(`${tool.title}: done${ranges.length ? " on the selection" : ""}. Ctrl+Z undoes it.`);
+        // Says what changed, counted ("Removed 3 duplicate lines").
+        const before = targets.map((r) => state.sliceDoc(r.from, r.to)).join("\n");
+        const after = changes.map((c) => c.insert).join("\n");
+        host.toast(`${toolDone(tool, before, after)}${ranges.length ? " in the selection" : ""}. Ctrl+Z undoes it.`);
       } catch (e) {
         host.toast(e instanceof Error ? e.message : String(e), "error");
       }
@@ -468,13 +497,13 @@ export default function TextEngine({ host }: { host: EngineHost }) {
           ]),
       { id: "text.encoding", title: "Reopen or save with another text format…", group: "Advanced", run: chooseEncoding },
       // Text tools (Notepad++ / VS Code): on the selection, or the whole file when nothing is selected.
-      ...TEXT_TOOLS.map((t) => ({ id: `tool.${t.id}`, title: `Text: ${t.title}`, group: "Text", run: () => applyTool(t) })),
+      ...TEXT_TOOLS.map((t) => ({ id: `tool.${t.id}`, title: `Text: ${t.title}`, group: "Text", section: t.group, run: () => applyTool(t) })),
     ];
     if (isMd) {
       commands.push(
         { id: "md.bold", title: "Bold", group: "Format", shortcut: "Ctrl+B", run: md((v) => toggleWrap(v, "**")) },
         { id: "md.italic", title: "Italic", group: "Format", shortcut: "Ctrl+I", run: md((v) => toggleWrap(v, "*")) },
-        { id: "md.strike", title: "Strikethrough", group: "Format", run: md((v) => toggleWrap(v, "~~")) },
+        { id: "md.strike", title: "Strikethrough", group: "Format", shortcut: "Ctrl+Shift+X", run: md((v) => toggleWrap(v, "~~")) },
         { id: "md.code", title: "Inline code", group: "Format", run: md((v) => toggleWrap(v, "`")) },
         { id: "md.h1", title: "Heading 1", group: "Format", shortcut: "Ctrl+Alt+1", run: md((v) => setHeading(v, 1)) },
         { id: "md.h2", title: "Heading 2", group: "Format", shortcut: "Ctrl+Alt+2", run: md((v) => setHeading(v, 2)) },
@@ -494,12 +523,19 @@ export default function TextEngine({ host }: { host: EngineHost }) {
       );
     }
 
+    if (isMd) {
+      commands.push(
+        ...STICKY_COLOURS.map((c) => ({ id: `sticky.${c}`, title: `Sticky note colour: ${STICKY_NAMES[c]}`, group: "Sticky note", run: () => (setStickyColour(view, c), view.focus()) })),
+        { id: "sticky.toggle", title: "Make this a sticky note", group: "Sticky note", run: () => (toggleSticky(view), view.focus()) },
+      );
+    }
     if (isTodo) commands.push({ id: "todo.toggle", title: "Mark task done or not done (todo.txt)", group: "Edit", shortcut: "Ctrl+Enter", run: () => (toggleTodoDone(view), view.focus()) });
 
     async function linkToFile() {
       const [p] = await platform.pickOpen({ multiple: false });
       if (!p) return;
-      const target = host.path ? relative(dirname(host.path), p) : p.replace(/\\/g, "/");
+      const folder = documentFolder(host, null);
+      const target = folder ? relative(folder, p) : p.replace(/\\/g, "/");
       insertLink(view, encodeURI(target));
     }
     function toggleWrapLines() {
@@ -515,7 +551,17 @@ export default function TextEngine({ host }: { host: EngineHost }) {
 
     const setToolbar = () => {
       const g = (id: string, label: string, icon: React.ReactNode, run: () => void, group: string, extra: Partial<ToolbarItem> = {}): ToolbarItem => ({ id, label, icon, run, group, ...extra });
-      if (isMd) {
+      const sticky = isMd ? stickyColour(view.state) : null;
+      if (sticky) {
+        // A sticky note keeps a short toolbar: its colour, then the few formats a quick note needs.
+        host.setToolbar([
+          ...STICKY_COLOURS.map((c) => g(`sticky-${c}`, `${STICKY_NAMES[c]} note`, <Swatch colour={c} />, () => (setStickyColour(view, c), view.focus()), "colour", { active: c === sticky })),
+          g("b", "Bold", <Bold />, md((v) => toggleWrap(v, "**")), "b", { shortcut: "Ctrl+B" }),
+          g("i", "Italic", <Italic />, md((v) => toggleWrap(v, "*")), "b", { shortcut: "Ctrl+I" }),
+          g("ul", "Bulleted list", <List />, md((v) => toggleLinePrefix(v, "- ")), "c"),
+          g("task", "Task list", <ListTodo />, md((v) => toggleLinePrefix(v, "- [ ] ")), "c"),
+        ]);
+      } else if (isMd) {
         host.setToolbar([
           g("h1", "Heading 1", <Heading1 />, md((v) => setHeading(v, 1)), "a", { shortcut: "Ctrl+Alt+1" }),
           g("h2", "Heading 2", <Heading2 />, md((v) => setHeading(v, 2)), "a", { shortcut: "Ctrl+Alt+2" }),
@@ -530,20 +576,34 @@ export default function TextEngine({ host }: { host: EngineHost }) {
           g("table", "Insert table", <Table />, md((v) => insertBlock(v, "| Column | Column |\n| --- | --- |\n|  |  |\n", 2, 6)), "d", { overflow: true }),
           g("hr", "Insert divider", <Minus />, md((v) => insertBlock(v, "---\n")), "d", { overflow: true }),
           g("preview", "Side-by-side preview", <Columns2 />, togglePreview, "e", { active: previewOpen.current }),
-          g("tools", "Text tools: sort, case, JSON, Base64…", <WandSparkles />, () => openPalette(">Text: "), "e", { overflow: true }),
+          g("tools", "Text tools: sort, case, JSON, Base64…", <WandSparkles />, () => openPicker("textTools"), "e", { overflow: true }),
         ]);
       } else {
         host.setToolbar([
           g("wrap", "Word wrap", <WrapText />, toggleWrapLines, "a", { active: wrapOn.current }),
           g("find", "Find and replace", <Search />, () => openReplace(view), "b", { shortcut: "Ctrl+H" }),
           g("goto", "Go to line", <CornerDownRight />, () => openPalette(":"), "b", { shortcut: "Ctrl+G" }),
-          // Sort lines, change case, format JSON, Base64… (all in the palette, listed under "Text:").
-          g("tools", "Text tools: sort, case, JSON, Base64…", <WandSparkles />, () => openPalette(">Text: "), "c", { text: "Text tools" }),
+          // Sort lines, change case, format JSON, Base64…: a list of its own, in groups.
+          g("tools", "Text tools: sort, case, JSON, Base64…", <WandSparkles />, () => openPicker("textTools"), "c", { text: "Text tools" }),
         ]);
       }
     };
     setToolbar();
 
+    /** The language list with the one in effect marked. A file shown with a relative's colours
+     *  ("Zig", coloured as Rust) is listed under its own name too. */
+    const withCurrentLanguage = (all: Command[]): Command[] => {
+      const title = `Language: ${langName.current}`;
+      const marked = all.map((c) => (c.group === "Language" && c.title === title ? { ...c, current: true } : c));
+      return marked.some((c) => c.current) ? marked : [...marked, { id: "text.lang.current", title, group: "Language", current: true, run: () => {} }];
+    };
+    /** The sticky-note commands that fit: colours for a sticky note, and the way in or out. */
+    const stickyCommands = (all: Command[]) => {
+      const c = stickyColour(view.state);
+      return all
+        .filter((x) => x.group !== "Sticky note" || x.id === "sticky.toggle" || (c && x.id !== `sticky.${c}`))
+        .map((x) => (x.id === "sticky.toggle" && c ? { ...x, title: "Make this an ordinary note (not a sticky note)" } : x));
+    };
     host.register({
       undo: () => (undo(view), view.focus()),
       redo: () => (redo(view), view.focus()),
@@ -596,7 +656,8 @@ export default function TextEngine({ host }: { host: EngineHost }) {
       },
       getText: () => view.state.doc.toString(),
       viewState: () => ({ anchor: view.state.selection.main.anchor, scroll: view.scrollDOM.scrollTop }),
-      commands: () => commands,
+      // The language in effect is marked in the language list.
+      commands: () => (isMd ? stickyCommands(commands) : withCurrentLanguage(commands)),
     });
 
     // Restore cursor and scroll from the last session.

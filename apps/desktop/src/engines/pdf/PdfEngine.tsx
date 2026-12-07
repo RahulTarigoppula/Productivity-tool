@@ -590,11 +590,12 @@ export default function PdfEngine({ host }: { host: EngineHost }) {
       b("text", "Add text", <Type />, () => setMode(mode === "freetext" ? "none" : "freetext"), "b", { active: mode === "freetext", text: "Text" }),
       b("ink", "Draw", <PenLine />, () => setMode(mode === "ink" ? "none" : "ink"), "b", { active: mode === "ink", text: "Draw" }),
       b("sign", "Sign", <Signature />, () => setSigning(true), "b", { text: "Sign" }),
-      b("rotl", "Rotate left", <RotateCcw />, () => void opsRef.current.rotate(-90), "c", { overflow: true }),
-      b("rotr", "Rotate right", <RotateCw />, () => void opsRef.current.rotate(90), "c"),
-      b("del", "Delete pages", <Trash2 />, () => void opsRef.current.remove(), "c"),
-      b("extract", "Extract pages to a new PDF", <FileOutput />, () => void opsRef.current.extract(), "c", { overflow: true }),
-      b("insert", "Insert another PDF after this page", <FilePlus2 />, () => void opsRef.current.insert(), "c", { overflow: true }),
+      // The rotate pair shares one name ("Rotate ⟲ ⟳"); the page tools carry theirs when there is room.
+      b("rotl", "Rotate left", <RotateCcw />, () => void opsRef.current.rotate(-90), "rot", { overflow: true, caption: "Rotate" }),
+      b("rotr", "Rotate right", <RotateCw />, () => void opsRef.current.rotate(90), "rot"),
+      b("del", "Delete pages", <Trash2 />, () => void opsRef.current.remove(), "c", { text: "Delete" }),
+      b("extract", "Extract pages to a new PDF", <FileOutput />, () => void opsRef.current.extract(), "c", { overflow: true, text: "Extract" }),
+      b("insert", "Insert another PDF after this page", <FilePlus2 />, () => void opsRef.current.insert(), "c", { overflow: true, text: "Insert" }),
       // One undo for annotations and page changes alike. Redo and moving pages up or down are in the
       // palette, on the keyboard and in the page list's menu, so the toolbar keeps its width.
       b("undo", "Undo", <Undo2 />, () => void opsRef.current.undo(), "c2", { overflow: true, shortcut: "Ctrl+Z", disabled: !canStep.undo }),

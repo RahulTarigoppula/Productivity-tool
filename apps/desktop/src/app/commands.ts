@@ -31,6 +31,11 @@ export function openPalette(query = "") {
   setState({ palette: { open: true, query } });
 }
 
+/** A searchable list of one kind of choice: the file's language, or the text tools. */
+export function openPicker(picker: "language" | "textTools") {
+  setState({ palette: { open: true, query: "", picker } });
+}
+
 /** "Compare with…": the palette lists the files to compare a tab with (open tabs, recent files,
  *  the folder's files, or any file on the computer). */
 export function openCompareWith(tabId: string) {
@@ -188,6 +193,9 @@ async function openAsWorkbook(tabId: string) {
   }
 }
 
+/** Where daily notes are kept is said once per session. */
+let dailyExplained = false;
+
 /** Today's note: in an open folder, Daily/2026-12-06.md (made on first use, then reopened all day);
  *  without a folder, a new note named by the date. A short template: the day, tasks and notes. */
 export async function openTodaysNote() {
@@ -197,8 +205,22 @@ export async function openTodaysNote() {
   const template = `# ${title}\n\n## Tasks\n\n- [ ] \n\n## Notes\n\n`;
   const ws = getState().workspace;
   if (!ws || !platform.folders) {
-    const { openBytes: open } = await import("./actions");
-    open(`${iso}.md`, new TextEncoder().encode(template), { kind: "markdown" });
+    // Without a folder the day's note is an unsaved tab: asked for again, that tab is shown.
+    const { openBytes: open, activate } = await import("./actions");
+    const same = getState().tabs.find((t) => t.kind === "markdown" && !t.path && t.name === `${iso}.md`);
+    if (same) {
+      activate(same.id);
+      return;
+    }
+    open(`${iso}.md`, new TextEncoder().encode(template), { kind: "markdown", viewState: { anchor: template.indexOf("- [ ] ") + 6 } });
+    if (!dailyExplained) {
+      dailyExplained = true;
+      toast(
+        platform.folders
+          ? "Today's note is not saved yet. Open a folder to keep daily notes together in its Daily folder, or press Ctrl+S to save this one anywhere."
+          : "Today's note is not saved yet. Press Ctrl+S to keep it.",
+      );
+    }
     return;
   }
   const { join } = await import("../lib/paths");

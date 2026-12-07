@@ -15,6 +15,9 @@ export interface ToolbarItem {
   run: () => void;
   /** Items with the same group are kept together; a divider separates groups. */
   group?: string;
+  /** On a group's first item: a word naming the whole group ("Rotate" before ⟲ ⟳), shown when
+   *  there is room for the tools' names. */
+  caption?: string;
   /** Low-priority items move into the "More" menu on narrow windows. */
   overflow?: boolean;
 }
@@ -41,6 +44,10 @@ export interface Command {
   title: string;
   group?: string;
   shortcut?: string;
+  /** A heading within its group where it is listed on its own (text tools: Lines, Sort…). */
+  section?: string;
+  /** The choice in effect now (the file's language), marked in pickers. */
+  current?: boolean;
   run: () => unknown;
 }
 
@@ -83,6 +90,8 @@ export interface EngineHandle {
 export interface EngineHost {
   tabId: string;
   path: string | null;
+  /** For a note converted from another app's export (not saved yet): the export's path. */
+  convertedFrom?: string;
   name: string;
   kind: Kind;
   bytes: Uint8Array;

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { TEXT_TOOLS } from "./textTools";
+import { TEXT_TOOLS, TOOL_GROUPS, toolDone } from "./textTools";
 
 const run = (id: string, t: string) => TEXT_TOOLS.find((x) => x.id === id)!.run(t);
 
@@ -81,5 +81,30 @@ describe("text tools", () => {
     expect(run("number", "a\nb")).toBe("1. a\n2. b");
     expect(run("tabsToSpaces", "\tx")).toBe("    x");
     expect(run("spacesToTabs", "        x\n  y")).toBe("\t\tx\n  y");
+  });
+});
+
+describe("text tools say what they did (#32, #24)", () => {
+  const tool = (id: string) => TEXT_TOOLS.find((x) => x.id === id)!;
+  const done = (id: string, t: string) => toolDone(tool(id), t, tool(id).run(t));
+  it("counts lines removed or changed", () => {
+    expect(done("dedupe", "a\nb\na\na\nc\n")).toBe("Removed 2 duplicate lines");
+    expect(done("dedupe", "a\nb\na\n")).toBe("Removed 1 duplicate line");
+    expect(done("removeEmpty", "a\n\n\nb")).toBe("Removed 2 empty lines");
+    expect(done("trim", "a \nb\nc\t\n")).toBe("Trimmed spaces at the end of 2 lines");
+    expect(done("sortAsc", "b\na\nc\n")).toBe("Sorted 3 lines A to Z");
+    expect(done("upper", "a\nB\nc")).toBe("Changed 2 lines to UPPER CASE");
+    expect(done("join", "a\nb\nc\n")).toBe("Joined 3 lines into one");
+    expect(done("jsonFormat", '{"a":1}')).toBe("Formatted the JSON (3 lines)");
+  });
+  it("are listed in fixed groups, in order", () => {
+    const order = TEXT_TOOLS.map((t) => TOOL_GROUPS.indexOf(t.group));
+    expect(order.every((g, i) => g >= 0 && (i === 0 || g >= order[i - 1]))).toBe(true);
+    expect(new Set(TEXT_TOOLS.map((t) => t.group))).toEqual(new Set(TOOL_GROUPS));
+  });
+  it("always gives the line and column of broken JSON, and explains empty text", () => {
+    expect(() => tool("jsonFormat").run('{\n  "a": 1\n  "b": 2\n}')).toThrow(/line 3, column 3/);
+    expect(() => tool("jsonMinify").run("[1, 2")).toThrow(/line 1, column 6/);
+    expect(() => tool("jsonFormat").run("  \n")).toThrow(/not valid JSON: there is no text/);
   });
 });

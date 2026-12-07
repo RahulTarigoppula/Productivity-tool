@@ -1,7 +1,7 @@
 import { Command as Cmdk } from "cmdk";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { pushLayer, popLayer, focusMain } from "./modalFocus";
-import { Zap, Hash, CornerDownRight, FolderSearch, Keyboard, FolderOpen } from "lucide-react";
+import { Zap, Hash, CornerDownRight, FolderSearch, Keyboard, FolderOpen, Check, Code2, WandSparkles } from "lucide-react";
 import { useStore, setState, getState, handles } from "../app/store";
 import { allCommands } from "../app/commands";
 import { activate, openPath, focusIfStranded, expectDocumentFocus, isTextual } from "../app/actions";
@@ -14,6 +14,12 @@ import { platform, type SearchHit } from "../platform";
 import { KindIcon } from "./icons";
 import { hitTarget } from "../lib/docSearch";
 import { searchFolder } from "../app/folderSearch";
+import { TOOL_GROUPS } from "../lib/textTools";
+
+/** Languages listed first in the language picker, before the rest in A to Z order. */
+const COMMON_LANGUAGES = ["Plain text", "JavaScript", "TypeScript", "Python", "JSON", "YAML", "TOML", "HTML", "CSS", "Markdown", "Rust", "Go", "Java", "C#", "C++", "C", "Shell", "PowerShell", "SQL", "XML", "PHP", "Ruby"];
+/** The words shown for a picker's choice: its command title without the "Language: " or "Text: " part. */
+const choiceName = (c: Command) => c.title.replace(/^(Language|Text): /, "");
 
 /** Keys that are not commands, for the shortcuts list. */
 const KEY_HELP: Command[] = [
@@ -21,6 +27,7 @@ const KEY_HELP: Command[] = [
   { id: "keys.tabs", title: "Move along the tabs in the tab bar (Enter opens one)", shortcut: "← →", run: () => {} },
   { id: "keys.closeTab", title: "Close the tab the tab bar is on", shortcut: "Delete", run: () => {} },
   { id: "keys.leaveEditor", title: "Leave a note or code editor (Tab indents inside it)", shortcut: "Esc, then Tab", run: () => {} },
+  { id: "keys.formatBar", title: "Go to the format bar over selected text in a note (Escape goes back)", shortcut: "Alt+F10", run: () => {} },
 ];
 
 /** A membership test for paths that matches as samePath does (drive-letter paths ignore case), built
@@ -84,7 +91,7 @@ function close() {
 }
 
 export function Palette() {
-  const { open, query: initial, compareFrom } = useStore((s) => s.palette);
+  const { open, query: initial, compareFrom, picker } = useStore((s) => s.palette);
   const [q, setQ] = useState(initial);
   const [files, setFiles] = useState<string[]>([]);
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -126,7 +133,7 @@ export function Palette() {
   const shownQ = q;
   const folderFiles = useMemo(() => files.map((path) => ({ path, name: basename(path) })), [files]);
   // Choosing a file to compare with: everything typed is the file's name.
-  const mode = compareFrom ? "" : shownQ.startsWith(">") ? ">" : shownQ.startsWith("@") ? "@" : shownQ.startsWith(":") ? ":" : shownQ.startsWith("#") ? "#" : shownQ.startsWith("?") ? "?" : "";
+  const mode = compareFrom || picker ? "" : shownQ.startsWith(">") ? ">" : shownQ.startsWith("@") ? "@" : shownQ.startsWith(":") ? ":" : shownQ.startsWith("#") ? "#" : shownQ.startsWith("?") ? "?" : "";
   const term = mode ? shownQ.slice(1).trim() : shownQ.trim();
 
   useEffect(() => {
@@ -240,7 +247,42 @@ export function Palette() {
   const source = compareFrom ? s.tabs.find((t) => t.id === compareFrom) : undefined;
 
   let body: React.ReactNode;
-  if (source) {
+  // A list of one kind of choice (a file's language, the text tools), searched by name.
+  const pickerChoices = picker ? commands.filter((c) => c.group === (picker === "language" ? "Language" : "Text")) : [];
+  const currentChoice = pickerChoices.find((c) => c.current);
+  const choiceItem = (item: Command, match?: Match) => (
+    <Cmdk.Item key={item.id} value={item.id} onSelect={() => run(() => { noteUsed(item.id); void item.run(); })} aria-current={item.current ? "true" : undefined}>
+      {item.current ? <Check /> : picker === "language" ? <Code2 /> : <WandSparkles />}
+      <span className="label"><Hl text={choiceName(item)} match={match} /></span>
+      {item.current && <span className="hint">Current</span>}
+    </Cmdk.Item>
+  );
+  if (picker === "language") {
+    if (term) {
+      // The common languages win a close match ("c" finds C before Cobol).
+      const r = rank(pickerChoices, term, choiceName, (c) => (COMMON_LANGUAGES.includes(choiceName(c)) ? 30 : 0), 60);
+      body = <Cmdk.Group heading="Languages">{r.map(({ item, match }) => choiceItem(item, match))}</Cmdk.Group>;
+    } else {
+      const byName = new Map(pickerChoices.map((c) => [choiceName(c), c]));
+      const common = COMMON_LANGUAGES.map((n) => byName.get(n)).filter((c): c is Command => !!c && c !== currentChoice);
+      const rest = pickerChoices.filter((c) => c !== currentChoice && !COMMON_LANGUAGES.includes(choiceName(c))).sort((a, b) => choiceName(a).localeCompare(choiceName(b)));
+      body = (
+        <>
+          {currentChoice && <Cmdk.Group heading="Current language">{choiceItem(currentChoice)}</Cmdk.Group>}
+          <Cmdk.Group heading="Common">{common.map((c) => choiceItem(c))}</Cmdk.Group>
+          <Cmdk.Group heading="All languages">{rest.map((c) => choiceItem(c))}</Cmdk.Group>
+        </>
+      );
+    }
+  } else if (picker === "textTools") {
+    // Always in the same groups and order, so the tools are where they were last time.
+    const matches = new Map(term ? rank(pickerChoices, term, choiceName, undefined, 100).map((r) => [r.item, r.match]) : []);
+    const shown = term ? pickerChoices.filter((c) => matches.has(c)) : pickerChoices;
+    body = TOOL_GROUPS.map((g) => {
+      const items = shown.filter((c) => c.section === g);
+      return items.length ? <Cmdk.Group key={g} heading={g}>{items.map((c) => choiceItem(c, matches.get(c)))}</Cmdk.Group> : null;
+    });
+  } else if (source) {
     const isText = (p: string) => isTextual(kindFromName(p));
     const tabs = rank(s.tabs.filter((t) => t.id !== source.id && isTextual(t.kind)), term, (t) => t.name, undefined, 20);
     const openPaths = s.tabs.map((t) => t.path).filter(Boolean) as string[];
@@ -459,18 +501,24 @@ export function Palette() {
     );
   }
 
+  const title = picker === "language" ? "Choose a language" : picker === "textTools" ? "Text tools" : source ? `Compare ${source.name} with` : "Search files and commands";
+  const placeholder = picker === "language" ? "Find a language" : picker === "textTools" ? "Text tools: sort, change case, JSON…" : source ? `Compare ${source.name} with…` : "Search files and commands";
   return (
     <div className="overlay" ref={overlayRef} onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <Cmdk className="palette" role="dialog" aria-modal="true" aria-label={source ? `Compare ${source.name} with` : "Search files and commands"} shouldFilter={false} loop label={source ? `Compare ${source.name} with` : "Search files and commands"} onKeyDown={(e) => e.key === "Escape" && close()}>
-        <Cmdk.Input value={q} onValueChange={setQ} placeholder={source ? `Compare ${source.name} with…` : "Search files and commands"} />
+      <Cmdk className="palette" role="dialog" aria-modal="true" aria-label={title} shouldFilter={false} loop label={title} onKeyDown={(e) => e.key === "Escape" && close()}>
+        <Cmdk.Input value={q} onValueChange={setQ} placeholder={placeholder} />
         <Cmdk.List>
           {/* Folder search has its own messages. */}
           {mode !== "#" && <Cmdk.Empty>No matches.</Cmdk.Empty>}
           {body}
         </Cmdk.List>
         <div className="foot">
-          {source ? (
-            <span>Choose the file to compare {source.name} with. It opens on the right.</span>
+          {picker === "language" ? (
+            <span>{currentChoice ? `Now: ${choiceName(currentChoice)}. ` : ""}Sets the colours and indentation for this file. {pickerChoices.filter((c) => c.id !== "text.lang.current").length} languages.</span>
+          ) : picker === "textTools" ? (
+            <span>Works on the selected text, or the whole file when nothing is selected. Ctrl+Z undoes.</span>
+          ) : source ? (
+            <span>Choose the file to compare {source.name} with. It goes on the left, as the starting point; {source.name} stays on the right.</span>
           ) : mode ? (
             <span>
               {{ ">": "Commands", "#": "Searching inside the folder's files", ":": "Go to a line, page or row", "@": "Headings in this file", "?": "Keyboard shortcuts" }[mode]}

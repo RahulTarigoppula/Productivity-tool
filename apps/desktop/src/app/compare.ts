@@ -93,7 +93,7 @@ export function openCompare(left: CompareSide, right: CompareSide): string | nul
   }
   const existing = getState().tabs.find((t) => {
     const s = t.kind === "compare" ? specs.get(t.id) : undefined;
-    return s && sameFile(s.left, left) && sameFile(s.right, right);
+    return s && ((sameFile(s.left, left) && sameFile(s.right, right)) || (sameFile(s.left, right) && sameFile(s.right, left)));
   });
   if (existing) {
     activate(existing.id);
@@ -164,15 +164,26 @@ async function attempt(f: () => Promise<unknown>) {
   }
 }
 
-/** An open tab (on the left) with another tab or a file (on the right). */
+/** An open tab with another tab or a file: the file chosen goes on the left, as the starting point,
+ *  and the tab's own text on the right, so what the tab has that the other does not reads as added. */
 export function compareTabWith(tabId: string, other: { tabId: string } | { path: string }) {
   return attempt(async () => {
     const tab = getState().tabs.find((t) => t.id === tabId);
     if (!tab) return;
-    const right = "tabId" in other ? getState().tabs.find((t) => t.id === other.tabId) : undefined;
-    if ("tabId" in other && !right) return;
-    openCompare(await sideFromTab(tab), right ? await sideFromTab(right) : await sideFromPath((other as { path: string }).path));
+    const otherTab = "tabId" in other ? getState().tabs.find((t) => t.id === other.tabId) : undefined;
+    if ("tabId" in other && !otherTab) return;
+    const base = otherTab ? await sideFromTab(otherTab) : await sideFromPath((other as { path: string }).path);
+    openCompare(base, await sideFromTab(tab));
   });
+}
+
+/** Swap sides: the left becomes the right, and the other way round (the counts follow). */
+export function swapCompare(tabId: string) {
+  const spec = specs.get(tabId);
+  if (!spec) return;
+  specs.set(tabId, { left: spec.right, right: spec.left });
+  updateTab(tabId, { name: compareTabName(spec.right, spec.left) });
+  updateTitle();
 }
 
 /** Asks for a file to compare a tab with. */

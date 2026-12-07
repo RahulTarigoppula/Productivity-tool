@@ -16,7 +16,9 @@ import { compareSpec, registerCompareControl, type SideName, type CompareSide } 
 import { useStore, getState } from "../../app/store";
 import { ask } from "../../app/dialogs";
 import { openPalette } from "../../app/commands";
-import { decodeText, encodeText, canEncode, describeFormat, type TextFormat } from "../../lib/textcodec";
+import { decodeText, decodeTextRaw, encodeText, canEncode, describeFormat, type TextFormat } from "../../lib/textcodec";
+import { csvBreaks, withCsvBreaks, type CsvBreaks } from "../../lib/csv";
+import { extname } from "../../lib/paths";
 import { summarize, countText, breakdownText, chunkAt, nextChunk, unifiedDiff, type DiffSummary } from "../../lib/diff";
 import { baseTheme, highlight } from "../text/theme";
 import { detectLanguage, loadLanguage } from "../text/language";
@@ -75,12 +77,36 @@ export default function CompareEngine({ host }: { host: EngineHost }) {
   const [dirty, setDirty] = useState({ left: false, right: false });
   const [same, setSame] = useState<string | null>(null);
   const hasRevert = !!spec && (!spec.left.readonlyReason || !spec.right.readonlyReason);
+  // A compared file renamed elsewhere: the names above the sides follow.
+  const [, setRenamed] = useState(0);
+  useEffect(() => {
+    const on = (e: Event) => {
+      if ((e as CustomEvent<string>).detail === host.tabId) setRenamed((n) => n + 1);
+    };
+    window.addEventListener("app:compare-changed", on);
+    return () => window.removeEventListener("app:compare-changed", on);
+  }, [host.tabId]);
 
   useEffect(() => {
     if (!spec || !ref.current) return;
     const decoded = { left: decodeText(spec.left.bytes), right: decodeText(spec.right.bytes) };
     const format: Record<SideName, TextFormat> = { left: decoded.left.format, right: decoded.right.format };
     const readOnly = { left: !!spec.left.readonlyReason, right: !!spec.right.readonlyReason };
+    // A CSV side keeps its line breaks by role when saved: rows end as they did and line breaks
+    // inside quoted values stay as they were (Excel: CRLF rows, LF in cells), not all made one style.
+    const csvOf = (side: SideName): CsvBreaks | null => {
+      if (spec[side].kind !== "csv" || !spec[side].bytes.includes(13)) return null;
+      return csvBreaks(decodeTextRaw(spec[side].bytes).raw, extname(spec[side].label));
+    };
+    const csv: Record<SideName, CsvBreaks | null> = { left: csvOf("left"), right: csvOf("right") };
+    /** The side's text as bytes in the given format, with its line breaks as described above. */
+    const encodeSide = (side: SideName, text: string, f: TextFormat) => {
+      const b = csv[side];
+      return b ? encodeText(withCsvBreaks(text, b), { ...f, eol: "\n" }) : encodeText(text, f);
+    };
+    /** Whether saving would change line breaks the file had (styles mixed in one role). */
+    const mixedEol = (side: SideName) => (csv[side] ? csv[side]!.mixed : format[side].mixedEol);
+    const eolName = (e: string) => (e === "\r\n" ? "Windows (CRLF)" : e === "\r" ? "old Mac (CR)" : "Unix (LF)");
     const big = Math.max(decoded.left.text.length, decoded.right.text.length) > NO_SYNTAX;
     const wrap = new Compartment();
     const lang = new Compartment();
@@ -269,7 +295,7 @@ export default function CompareEngine({ host }: { host: EngineHost }) {
       // Export and copies use the right side, the one being worked on.
       async serialize() {
         const text = mv.b.state.doc.toString();
-        return encodeText(text, canEncode(text, format.right.encoding) ? format.right : { ...format.right, encoding: "utf-8", bom: false });
+        return encodeSide("right", text, canEncode(text, format.right.encoding) ? format.right : { ...format.right, encoding: "utf-8", bom: false });
       },
       focus: () => view(focused).focus(),
       find: () => openSearchPanel(view(focused)),
@@ -299,6 +325,18 @@ export default function CompareEngine({ host }: { host: EngineHost }) {
         const doc = view(side).state.doc;
         const text = doc.toString();
         let f = format[side];
+        if (mixedEol(side)) {
+          const b = csv[side];
+          const style = b ? `${eolName(b.row)} line endings between rows${b.cell !== b.row ? ` and ${eolName(b.cell)} inside values` : ""}` : `${eolName(f.eol)} line endings`;
+          const choice = await ask(
+            `${spec[side].label} mixes line-ending styles`,
+            `Saving uses ${style} throughout, instead of the mix the file has now.`,
+            ["Save", "Cancel"],
+          );
+          if (choice !== "Save") throw new Error("Save cancelled.");
+          if (b) b.mixed = false;
+          format[side] = f = { ...f, mixedEol: false };
+        }
         if (!canEncode(text, f.encoding)) {
           const choice = await ask(
             `Some characters can't be saved as ${describeFormat(f).encoding}`,
@@ -309,11 +347,11 @@ export default function CompareEngine({ host }: { host: EngineHost }) {
           f = format[side] = { ...f, encoding: "utf-8", bom: false };
         }
         lastSerialized[side] = doc;
-        return encodeText(text, f);
+        return encodeSide(side, text, f);
       },
       copySide(side) {
         const text = view(side).state.doc.toString();
-        return encodeText(text, canEncode(text, format[side].encoding) ? format[side] : { ...format[side], encoding: "utf-8", bom: false });
+        return encodeSide(side, text, canEncode(text, format[side].encoding) ? format[side] : { ...format[side], encoding: "utf-8", bom: false });
       },
       markSideSaved(side) {
         const doc = lastSerialized[side];

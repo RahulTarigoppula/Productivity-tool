@@ -49,22 +49,134 @@ function base64Decode(s: string): string {
   }
 }
 
+/** Re-indents (indent given) or minifies JSON token by token: strings and numbers are copied exactly
+ *  as written (no rounding of big or precise numbers, escapes kept) and repeated keys are all kept,
+ *  in their order. Invalid JSON is refused with the line and column of the first problem. The
+ *  nesting is tracked with a stack, so deeply nested files cannot exhaust the call stack. */
 function json(t: string, indent: number | undefined): string {
-  let v: unknown;
-  try {
-    v = JSON.parse(t);
-  } catch (e) {
-    const m = /position (\d+)/.exec(String(e));
-    if (m) {
-      const at = Number(m[1]);
-      const before = t.slice(0, at);
-      const line = before.split("\n").length, col = at - before.lastIndexOf("\n");
-      throw new Error(`This is not valid JSON (line ${line}, column ${col}).`);
+  const n = t.length;
+  let i = 0;
+  const out: string[] = [];
+  /** The brackets open at this point: "{" or "[". */
+  const stack: string[] = [];
+  const pad = indent === undefined ? null : " ".repeat(indent);
+  const eol = t.includes("\r\n") ? "\r\n" : "\n";
+  const newline = () => {
+    if (pad !== null) out.push(eol + pad.repeat(stack.length));
+  };
+  const space = () => {
+    while (i < n) {
+      const c = t.charCodeAt(i);
+      if (c === 32 || c === 9 || c === 10 || c === 13) i++;
+      else break;
     }
-    throw new Error("This is not valid JSON.");
+  };
+  const fail = (): never => {
+    const before = t.slice(0, i);
+    const line = before.split("\n").length, col = i - before.lastIndexOf("\n");
+    throw new Error(`This is not valid JSON (line ${line}, column ${col}).`);
+  };
+  const string = () => {
+    const from = i++;
+    for (;;) {
+      if (i >= n) fail();
+      const c = t.charCodeAt(i);
+      if (c === 34) break;
+      if (c < 32) fail();
+      if (c === 92) {
+        const e = t[i + 1];
+        if (e === "u") {
+          if (!/^[0-9a-fA-F]{4}$/.test(t.slice(i + 2, i + 6))) {
+            i++;
+            fail();
+          }
+          i += 6;
+        } else if (e !== undefined && '"\\/bfnrt'.includes(e)) i += 2;
+        else {
+          i++;
+          fail();
+        }
+      } else i++;
+    }
+    i++;
+    out.push(t.slice(from, i));
+  };
+  const NUMBER = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
+  /** One value; true when it opened an object or array (its contents follow). */
+  const value = (): boolean => {
+    space();
+    const c = t[i];
+    if (c === '"') {
+      string();
+      return false;
+    }
+    if (c === "{" || c === "[") {
+      out.push(c);
+      stack.push(c);
+      i++;
+      return true;
+    }
+    for (const w of ["true", "false", "null"]) {
+      if (t.startsWith(w, i)) {
+        out.push(w);
+        i += w.length;
+        return false;
+      }
+    }
+    NUMBER.lastIndex = i;
+    const m = NUMBER.exec(t);
+    if (!m) return fail();
+    out.push(m[0]);
+    i += m[0].length;
+    return false;
+  };
+  /** One entry of the open object ("key": value) or array (value). */
+  const entry = (): boolean => {
+    if (stack[stack.length - 1] === "{") {
+      space();
+      if (t[i] !== '"') fail();
+      string();
+      space();
+      if (t[i] !== ":") fail();
+      i++;
+      out.push(pad === null ? ":" : ": ");
+    }
+    return value();
+  };
+  let opened = value();
+  while (stack.length) {
+    space();
+    const close = stack[stack.length - 1] === "{" ? "}" : "]";
+    if (opened) {
+      opened = false;
+      if (t[i] === close) {
+        // Empty: {} and [] stay on one line.
+        i++;
+        stack.pop();
+        out.push(close);
+        continue;
+      }
+      newline();
+      opened = entry();
+    } else if (t[i] === ",") {
+      i++;
+      out.push(",");
+      newline();
+      opened = entry();
+    } else if (t[i] === close) {
+      i++;
+      stack.pop();
+      newline();
+      out.push(close);
+    } else fail();
   }
-  return JSON.stringify(v, null, indent);
+  space();
+  if (i < n) fail();
+  return out.join("");
 }
+
+/** Keeps a final line break, as the text had one. */
+const finalBreak = (t: string) => (t.endsWith("\n") ? (t.endsWith("\r\n") ? "\r\n" : "\n") : "");
 
 export const TEXT_TOOLS: TextTool[] = [
   { id: "sortAsc", title: "Sort lines A to Z", run: (t) => onLines(t, (ls) => [...ls].sort(collator.compare)) },
@@ -88,8 +200,8 @@ export const TEXT_TOOLS: TextTool[] = [
   { id: "lower", title: "lower case", run: (t) => t.toLowerCase() },
   { id: "title", title: "Title Case", run: titleCase },
   { id: "sentence", title: "Sentence case", run: sentenceCase },
-  { id: "jsonFormat", title: "Format JSON", run: (t) => json(t, 2) + (t.endsWith("\n") ? "\n" : "") },
-  { id: "jsonMinify", title: "Minify JSON", run: (t) => json(t, undefined) },
+  { id: "jsonFormat", title: "Format JSON", run: (t) => json(t, 2) + finalBreak(t) },
+  { id: "jsonMinify", title: "Minify JSON", run: (t) => json(t, undefined) + finalBreak(t) },
   { id: "b64enc", title: "Base64 encode", run: base64Encode },
   { id: "b64dec", title: "Base64 decode", run: base64Decode },
   { id: "urlenc", title: "URL encode", run: (t) => encodeURIComponent(t) },

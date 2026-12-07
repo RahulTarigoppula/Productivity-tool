@@ -337,6 +337,48 @@ export function saveCsv(doc: CsvDoc): Uint8Array {
   return encodeText(serializeCsv(doc), { ...doc.format, eol: "\n" });
 }
 
+/** The line breaks of CSV text, by role: the one that ends rows and the one inside quoted values
+ *  (Excel writes CRLF between rows and LF inside a cell). `mixed` when either role uses more than
+ *  one style. Lets CSV shown as plain text (in Compare) be saved with its breaks as they were. */
+export interface CsvBreaks {
+  delimiter: string;
+  row: string;
+  cell: string;
+  mixed: boolean;
+}
+
+export function csvBreaks(raw: string, extension = ""): CsvBreaks {
+  const delimiter = detectDelimiter(raw, extension);
+  const rowCount = new Map<string, number>(), cellCount = new Map<string, number>();
+  const add = (m: Map<string, number>, k: string) => m.set(k, (m.get(k) ?? 0) + 1);
+  for (const r of parseCsv(raw, delimiter) as SourceRow[]) {
+    if (r.term) add(rowCount, r.term);
+    for (let k = r.start; k < r.end; k++) {
+      const c = raw.charCodeAt(k);
+      if (c === CR) {
+        const crlf = raw.charCodeAt(k + 1) === LF;
+        add(cellCount, crlf ? "\r\n" : "\r");
+        if (crlf) k++;
+      } else if (c === LF) add(cellCount, "\n");
+    }
+  }
+  const most = (m: Map<string, number>) => [...m].sort((a, b) => b[1] - a[1])[0]?.[0];
+  const row = most(rowCount) ?? most(cellCount) ?? "\n";
+  return { delimiter, row, cell: most(cellCount) ?? row, mixed: rowCount.size > 1 || cellCount.size > 1 };
+}
+
+/** Text with \n line breaks (as an editor holds it) with each break turned back into the style of
+ *  its role: `b.row` between rows, `b.cell` inside quoted values. */
+export function withCsvBreaks(text: string, b: CsvBreaks): string {
+  if (b.row === "\n" && b.cell === "\n") return text;
+  const out: string[] = [];
+  for (const r of parseCsv(text, b.delimiter) as SourceRow[]) {
+    const body = text.slice(r.start, r.end);
+    out.push(b.cell === "\n" ? body : body.replace(/\n/g, b.cell), r.term ? b.row : "");
+  }
+  return out.join("");
+}
+
 export function columnCount(doc: CsvDoc): number {
   let m = 0;
   const rows = doc.rows;

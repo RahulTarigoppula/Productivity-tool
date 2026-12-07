@@ -987,10 +987,12 @@ const activeTab = async () => { const s = await appState(); return s.tabs.find((
       await page.locator("[cmdk-input]").fill(`>${title}`);
       await page.locator("[cmdk-item]", { hasText: title }).first().click();
     };
+    const shownText = () => page.evaluate(() => window.__app.handles.get(window.__app.getState().activeId).getText());
+    // The palette runs a command just after it closes: wait for each tool's result.
     await tool("Text: Sort lines A to Z");
+    await waitFor(async () => (await shownText()) === "apple\nbanana\npear\npear\n", 2000, "sorted lines");
     await tool("Text: Remove duplicate lines");
-    const text = await page.evaluate(() => window.__app.handles.get(window.__app.getState().activeId).getText());
-    assert(text === "apple\nbanana\npear\n", `unexpected: ${JSON.stringify(text)}`);
+    await waitFor(async () => (await shownText()) === "apple\nbanana\npear\n", 2000, `duplicates removed (${JSON.stringify(await shownText())})`);
     await page.keyboard.press("Control+z");
     await waitFor(async () => (await page.evaluate(() => window.__app.handles.get(window.__app.getState().activeId).getText())).includes("pear\npear"), 2000, "undo");
     await open("/work/u22.json");
@@ -998,8 +1000,15 @@ const activeTab = async () => { const s = await appState(); return s.tabs.find((
     await page.locator(".toolbar button", { hasText: "Text tools" }).click();
     await page.locator("[cmdk-input]").fill(">Text: Format JSON");
     await page.locator("[cmdk-item]", { hasText: "Format JSON" }).first().click();
-    const json = await page.evaluate(() => window.__app.handles.get(window.__app.getState().activeId).getText());
-    assert(json.startsWith('{\n  "b": [\n    1,'), `not formatted: ${JSON.stringify(json)}`);
+    await waitFor(async () => (await shownText()).startsWith('{\n  "b": [\n    1,'), 2000, "formatted JSON");
+    // Numbers and repeated keys are kept as written (not rounded or dropped).
+    await page.evaluate(() => window.__fs.write("/work/u22b.json", '{"id":12345678901234567890,"price":1.10,"a":1,"a":2}\n'));
+    await open("/work/u22b.json");
+    await waitFor(async () => (await shownText()).startsWith('{"id"'), 3000, "the second JSON file");
+    await page.locator(".toolbar button", { hasText: "Text tools" }).click();
+    await page.locator("[cmdk-input]").fill(">Text: Format JSON");
+    await page.locator("[cmdk-item]", { hasText: "Format JSON" }).first().click();
+    await waitFor(async () => (await shownText()) === '{\n  "id": 12345678901234567890,\n  "price": 1.10,\n  "a": 1,\n  "a": 2\n}\n', 2000, `JSON formatted exactly (${JSON.stringify(await shownText())})`);
 
     await page.evaluate(() => window.__app.openFolder("/work"));
     await page.keyboard.press("Control+Alt+d");
@@ -1007,6 +1016,12 @@ const activeTab = async () => { const s = await appState(); return s.tabs.find((
     const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     await waitFor(async () => (await activeTab())?.name === `${iso}.md`, 4000, "today's note");
     assert((await page.evaluate((p) => window.__fs.readText(p), `/work/Daily/${iso}.md`)).includes("## Tasks"), "today's note not made in Daily/");
+    // Opened again, the day's note is reopened as it is, never written over with the template.
+    await page.evaluate((p) => window.__fs.write(p, "# Today\n\nmy own words\n"), `/work/Daily/${iso}.md`);
+    await page.keyboard.press("Control+w");
+    await page.keyboard.press("Control+Alt+d");
+    await waitFor(async () => (await activeTab())?.name === `${iso}.md`, 4000, "today's note again");
+    assert((await page.evaluate((p) => window.__fs.readText(p), `/work/Daily/${iso}.md`)) === "# Today\n\nmy own words\n", "today's note was written over");
 
     await page.evaluate(() => window.__fs.write("/work/u22.csv", "a,b\n1,2\n"));
     await open("/work/u22.csv");
@@ -2058,7 +2073,7 @@ const activeTab = async () => { const s = await appState(); return s.tabs.find((
     await page.keyboard.press("Control+w");
   });
 
-  await check("U-25", "Compare two files… and the tab menu's Compare with…; files over 5 MB are refused with a reason", async () => {
+  await check("U-25", "Compare two files… and the tab menu's Compare with…; files over 5 MB are refused with a reason; a CSV saved from Compare keeps its line breaks, mixed line endings are asked about; a renamed or saved-as file is saved under its new name", async () => {
     await page.evaluate(() => window.__fs.queuePick(["/work/cmp-b.md", "/work/cmp-a.md"]));
     await page.keyboard.press("Control+k");
     await page.keyboard.type(">Compare two files");
@@ -2076,6 +2091,102 @@ const activeTab = async () => { const s = await appState(); return s.tabs.find((
     await page.locator("[cmdk-item]", { hasText: "Choose a file…" }).click();
     await waitFor(() => page.locator(".toast", { hasText: "up to 5.0 MB" }).isVisible(), 3000, "the size refusal");
     assert((await activeTab())?.kind !== "compare", "a comparison opened anyway");
+    await page.keyboard.press("Escape");
+
+    const pane = "section.doc-pane:not([hidden])";
+    const dlg = page.getByRole("alertdialog");
+    const compareTwo = async (a, b, name) => {
+      await page.evaluate((p) => window.__fs.queuePick(p), [a, b]);
+      await page.keyboard.press("Control+k");
+      await page.keyboard.type(">Compare two files");
+      await waitFor(() => page.locator("[cmdk-item]", { hasText: "Compare two files…" }).first().isVisible(), 3000, "the command");
+      await page.keyboard.press("Enter");
+      await waitFor(async () => (await activeTab())?.name === name, 4000, `the comparison ${name}`);
+      await page.waitForSelector(`${pane} .cm-mergeView`);
+    };
+    const editRight = async (line, add) => {
+      await page.locator(`${pane} .cm-merge-b .cm-line`, { hasText: line }).first().click();
+      await page.keyboard.press("End");
+      await page.keyboard.type(add);
+      await waitFor(async () => (await activeTab())?.dirty, 2000, "unsaved after editing");
+    };
+
+    // A CSV the way Excel writes it (CRLF between rows, LF inside a quoted cell) keeps both on save.
+    await page.evaluate(() => {
+      window.__fs.write("/work/cmp-x.csv", 'name,note\r\nPens,"two\nlines"\r\nInk,blue\r\n');
+      window.__fs.write("/work/cmp-y.csv", 'name,note\r\nPens,"two\nlines"\r\nInk,black\r\n');
+    });
+    await compareTwo("/work/cmp-x.csv", "/work/cmp-y.csv", "cmp-x.csv ↔ cmp-y.csv");
+    await editRight("Ink,black", "!");
+    await page.keyboard.press("Control+s");
+    await waitFor(async () => (await fsText("/work/cmp-y.csv"))?.includes("black!"), 3000, "the CSV written");
+    const csvText = await fsText("/work/cmp-y.csv");
+    assert(csvText === 'name,note\r\nPens,"two\nlines"\r\nInk,black!\r\n', `CSV line breaks changed: ${JSON.stringify(csvText)}`);
+    await waitFor(async () => !(await activeTab())?.dirty, 2000, "the CSV saved");
+    await page.keyboard.press("Control+w");
+
+    // Text with mixed line endings is not made uniform without asking.
+    await page.evaluate(() => {
+      window.__fs.write("/work/cmp-n.txt", "alpha\nbeta\ngamma\n");
+      window.__fs.write("/work/cmp-m.txt", "alpha\r\nbeta\ndelta\r\n");
+    });
+    // Both sides edited: each is kept for crash recovery, and a side saved is no longer kept.
+    await compareTwo("/work/cmp-n.txt", "/work/cmp-m.txt", "cmp-n.txt ↔ cmp-m.txt");
+    await page.locator(`${pane} .cm-merge-a .cm-line`, { hasText: "gamma" }).first().click();
+    await page.keyboard.press("End");
+    await page.keyboard.type("?");
+    await editRight("delta", "!");
+    const kept = () => page.evaluate(async () => (await window.__app.platform.recoveryList()).map((r) => JSON.parse(r.meta).path).filter((p) => /cmp-[nm]\.txt$/.test(p)).sort().join(","));
+    await waitFor(async () => (await kept()) === "/work/cmp-m.txt,/work/cmp-n.txt", 4000, "a recovery copy of each edited side");
+    await page.keyboard.press("Control+s");
+    await waitFor(() => dlg.filter({ hasText: "mixes line-ending styles" }).isVisible(), 3000, "the line-ending question");
+    await dlg.getByRole("button", { name: "Cancel" }).click();
+    await waitFor(async () => (await fsText("/work/cmp-n.txt")) === "alpha\nbeta\ngamma?\n", 3000, "the left side saved");
+    assert((await fsText("/work/cmp-m.txt")) === "alpha\r\nbeta\ndelta\r\n", "saved although cancelled");
+    assert((await activeTab())?.dirty, "not unsaved after cancelling");
+    await waitFor(async () => (await kept()) === "/work/cmp-m.txt", 3000, "only the unsaved side kept for recovery");
+    await page.keyboard.press("Control+s");
+    await waitFor(() => dlg.filter({ hasText: "mixes line-ending styles" }).isVisible(), 3000, "the line-ending question again");
+    await dlg.getByRole("button", { name: "Save" }).click();
+    await waitFor(async () => (await fsText("/work/cmp-m.txt")) === "alpha\r\nbeta\r\ndelta!\r\n", 3000, "saved with one line-ending style");
+    await waitFor(async () => (await kept()) === "", 3000, "no recovery copy once all is saved");
+    await page.keyboard.press("Control+w");
+
+    // A compared file renamed in its tab (F2), then saved under another name (Save As): the
+    // comparison follows it and saves to the new name, without asking and without the old name back.
+    await page.evaluate(() => {
+      window.__fs.write("/work/cmp-r1.md", "one\ntwo\n");
+      window.__fs.write("/work/cmp-r2.md", "one\nthree\n");
+    });
+    await open("/work/cmp-r2.md");
+    await compareTwo("/work/cmp-r1.md", "/work/cmp-r2.md", "cmp-r1.md ↔ cmp-r2.md");
+    const compareId = (await activeTab()).id;
+    const fileTab = () => page.evaluate(() => window.__app.getState().tabs.find((t) => t.kind !== "compare" && /cmp-r\d\.md$/.test(t.path ?? "")));
+    await page.evaluate(async (id) => { await window.__app.renameTab(id, "cmp-r3"); }, (await fileTab()).id);
+    await waitFor(async () => (await fsText("/work/cmp-r3.md")) === "one\nthree\n", 3000, "the file renamed");
+    await page.evaluate((id) => window.__app.activate(id), compareId);
+    await waitFor(async () => (await activeTab())?.name === "cmp-r1.md ↔ cmp-r3.md", 3000, "the comparison's name to follow the rename");
+    await waitFor(async () => (await page.locator(`${pane} .compare-head.right .name`).innerText()).includes("cmp-r3.md"), 2000, "the side's name to follow the rename");
+    await editRight("three", " and four");
+    await page.keyboard.press("Control+s");
+    await waitFor(async () => (await fsText("/work/cmp-r3.md")) === "one\nthree and four\n", 3000, "saved to the renamed file");
+    assert(!(await dlg.isVisible().catch(() => false)), "asked about the renamed file");
+    assert((await fsRead("/work/cmp-r2.md")) === null, "the old name was written again");
+    await waitFor(async () => !(await activeTab())?.dirty, 2000, "saved");
+    // Save As of the file's tab: the comparison saves to the new file from then on.
+    const r3 = (await fileTab()).id;
+    await waitFor(async () => (await page.evaluate((id) => window.__app.handles.get(id)?.getText?.() ?? "", r3)) === "one\nthree and four\n", 3000, "the file's tab to show the saved text");
+    await page.evaluate(() => window.__fs.queueSave("/work/cmp-r4.md"));
+    await page.evaluate(async (id) => { await window.__app.saveTab(id, { as: true, explicit: true }); }, r3);
+    await waitFor(async () => (await fsText("/work/cmp-r4.md")) === "one\nthree and four\n", 3000, "saved as cmp-r4.md");
+    await page.evaluate((id) => window.__app.activate(id), compareId);
+    await waitFor(async () => (await activeTab())?.name === "cmp-r1.md ↔ cmp-r4.md", 3000, "the comparison's name to follow Save As");
+    await editRight("three and four", " and five");
+    await page.keyboard.press("Control+s");
+    await waitFor(async () => (await fsText("/work/cmp-r4.md")) === "one\nthree and four and five\n", 3000, "saved to the saved-as file");
+    assert(!(await dlg.isVisible().catch(() => false)), "asked about the saved-as file");
+    assert((await fsText("/work/cmp-r3.md")) === "one\nthree and four\n", "the earlier name was written");
+    await page.keyboard.press("Control+w");
   });
 
   await check("U-26", "note exports open as notes (Google Keep, Evernote), saving makes a new .md and keeps the export; ordinary JSON stays code; todo.txt and to-do lists tick off with Ctrl+Enter; code is recognised by file name", async () => {

@@ -37,7 +37,14 @@ function recoveryOp(id: string, op: () => Promise<unknown>): Promise<unknown> {
   recoveryChains.set(id, next);
   return next;
 }
-const clearRecovery = (id: string) => recoveryOp(id, () => platform.recoveryClear(id));
+/** Comparisons that keep recovery copies of their sides (one entry per edited side, besides the tab's). */
+const sideRecovery = new Set<string>();
+const SIDES = ["left", "right"] as const;
+const clearRecovery = (id: string) =>
+  recoveryOp(id, async () => {
+    await platform.recoveryClear(id);
+    if (sideRecovery.delete(id)) for (const side of SIDES) await platform.recoveryClear(`${id}-${side}`);
+  });
 
 /** Counts edits per tab; a save knows it is complete only if no edit came in after it serialized. */
 const editGen = new Map<string, number>();
@@ -331,7 +338,7 @@ export async function openBytesOrNote(name: string, bytes: Uint8Array, opts: { n
 const TEMPLATES: Partial<Record<Kind, string>> = {
   markdown: "",
   text: "",
-  csv: "Column A,Column B,Column C\n,,\n",
+  csv: "Column 1,Column 2,Column 3\n,,\n",
 };
 
 export function newFile(kind: Kind = "markdown", content?: string) {
@@ -523,6 +530,8 @@ async function saveTabNow(id: string, opts: { as?: boolean; explicit?: boolean }
     if (pathChanged) {
       if (tab.path && !getState().tabs.some((t) => t.id !== id && t.path && samePath(t.path, tab.path!))) void platform.unwatch(tab.path);
       void platform.watch(path).catch(() => {});
+      // Comparisons showing the file save to its new name from now on.
+      if (tab.path) (await import("./compare")).comparedFileMoved(tab.path, path, { bytes, meta });
     }
     savedTabs.add(id);
     const newKind = pathChanged ? kindFromName(path) : tab.kind;
@@ -652,18 +661,39 @@ async function writeRecovery(id: string, fresh = false) {
   // A save is writing this document right now; take the copy afterwards only if it is still unsaved.
   if (tab.saveState === "saving" && !fresh) return scheduleRecovery(id, 1500);
   try {
-    // A comparison's unsaved edits come back as unsaved edits of the file edited in it.
-    const compare = tab.kind === "compare" ? (await import("./compare")).recoveryCopy(id) : null;
-    if (tab.kind === "compare" && !compare) return;
-    const bytes = compare?.bytes ?? (await handle.serialize({ fresh }));
+    if (tab.kind === "compare") {
+      // A comparison's unsaved edits come back as unsaved edits of the files edited in it: one
+      // copy per edited side; a side saved since then is no longer kept.
+      const copies = (await import("./compare")).recoveryCopies(id);
+      const now = getState().tabs.find((t) => t.id === id);
+      if (!copies || !now || !now.dirty || now.saveState === "saving") return;
+      await recoveryOp(id, async () => {
+        sideRecovery.add(id);
+        for (const side of SIDES) {
+          const c = copies.find((x) => x.side === side);
+          if (c) await platform.recoveryWrite(`${id}-${side}`, JSON.stringify(c.meta), c.bytes);
+          else await platform.recoveryClear(`${id}-${side}`);
+        }
+      });
+      return;
+    }
+    const bytes = await handle.serialize({ fresh });
     // The tab may have been saved, cleaned or closed while serializing.
     const now = getState().tabs.find((t) => t.id === id);
     if (!now || !now.dirty || now.saveState === "saving") return;
-    const meta = compare?.meta ?? { path: now.path, name: now.name, kind: now.kind };
+    const meta = { path: now.path, name: now.name, kind: now.kind };
     await recoveryOp(id, () => platform.recoveryWrite(id, JSON.stringify(meta), bytes));
   } catch {
     /* recovery is best effort */
   }
+}
+
+/** Takes the tab's recovery copy again now (after part of it was saved), or drops it when clean. */
+export function refreshRecovery(id: string): Promise<void> {
+  clearTimeout(recoveryTimers.get(id));
+  const tab = getState().tabs.find((t) => t.id === id);
+  if (!tab?.dirty) return clearRecovery(id).then(() => {});
+  return writeRecovery(id, true);
 }
 
 export async function flushAll() {
@@ -748,6 +778,7 @@ async function renameNow(id: string, typed: string): Promise<boolean> {
       }
     }
   }
+  (await import("./compare")).comparedFileMoved(from, to);
   const recent = getState().recent.map((r) => (samePath(r.path, from) ? { ...r, path: to, kind } : r));
   const pinned = getState().pinned.map((p) => (samePath(p, from) ? to : p));
   setState({ recent, pinned });
@@ -973,14 +1004,28 @@ export async function startup() {
 
   // Recover unsaved work from the last run (crash or quit with unsaved changes).
   const recovered = await platform.recoveryList().catch(() => []);
+  /** Tabs given recovered changes in this loop. */
+  const filled = new Set<string>();
   for (const r of recovered) {
     try {
-      const meta = JSON.parse(r.meta) as { path: string | null; name: string; kind: Kind };
+      let meta = JSON.parse(r.meta) as { path: string | null; name: string; kind: Kind };
       const bytes = await platform.recoveryRead(r.id);
       const notice = { text: "Recovered unsaved changes from your last session.", tone: "info" as const };
       const existing = meta.path ? findTabByPath(meta.path, meta.kind) : undefined;
+      const taken = meta.path ? getState().tabs.find((t) => filled.has(t.id) && t.path && samePath(t.path, meta.path!)) : undefined;
       let newTabId: string | null;
-      if (existing) {
+      if (taken) {
+        // A second set of unsaved changes to one file (its own tab's and a comparison's): neither
+        // replaces the other; this one opens in a tab of its own, not saved to a file yet.
+        const name = basename(meta.path!);
+        meta = { ...meta, path: null, name };
+        newTabId = openBytes(name, bytes, {
+          kind: meta.kind,
+          dirty: true,
+          path: null,
+          notice: { text: `Recovered other unsaved changes to ${name} from your last session. The file's own tab has the rest; save this copy under another name or copy what you need from it.`, tone: "info" },
+        });
+      } else if (existing) {
         tabBytes.set(existing.id, bytes);
         updateTab(existing.id, (t) => ({ version: t.version + 1, dirty: true, baselineUnsaved: true, saveState: "recovered", notice }));
         newTabId = existing.id;
@@ -990,7 +1035,10 @@ export async function startup() {
         newTabId = openBytes(meta.path ? basename(meta.path) : meta.name, bytes, { kind: meta.kind, dirty: true, notice, path: null });
       }
       if (newTabId !== r.id) await platform.recoveryClear(r.id);
-      if (newTabId) await platform.recoveryWrite(newTabId, r.meta, bytes);
+      if (newTabId) {
+        filled.add(newTabId);
+        await platform.recoveryWrite(newTabId, JSON.stringify(meta), bytes);
+      }
     } catch {
       await platform.recoveryClear(r.id);
     }
@@ -1011,17 +1059,23 @@ type State = ReturnType<typeof getState>;
 // ---------- export helpers ----------
 
 export function suggestExportPath(tab: Tab, ext: string, suffix = ""): string {
-  const base = tab.path ?? join(getState().workspace ?? "", tab.name);
-  // Never suggest the file being exported (a misnamed report.pdf exported to PDF).
-  if (!suffix && tab.path && samePath(withExtension(base, ext), tab.path)) suffix = " (exported)";
-  const p = withExtension(base, ext);
-  return suffix ? p.replace(new RegExp(`\\.${ext}$`), `${suffix}.${ext}`) : p;
+  // A note converted from another file (a Keep page) sits, unsaved, next to the file it came from.
+  const base = tab.path ?? (tab.convertedFrom ? join(dirname(tab.convertedFrom), tab.name) : join(getState().workspace ?? "", tab.name));
+  // Never suggest the file being exported (a misnamed report.pdf exported to PDF), nor the file
+  // it was converted from (Shop.html, read as the note Shop.md, exported to HTML).
+  const p0 = withExtension(base, ext);
+  if (!suffix && [tab.path, tab.convertedFrom].some((f) => f && samePath(p0, f))) suffix = " (exported)";
+  return suffix ? p0.replace(new RegExp(`\\.${ext}$`), `${suffix}.${ext}`) : p0;
 }
 
 /** Whether an export may write to a path: never over the file it comes from. */
 export function exportTargetOk(tab: Tab, target: string): boolean {
   if (tab.path && samePath(tab.path, target)) {
     toast(`${basename(target)} is the file you are exporting from. Choose another name.`, "error");
+    return false;
+  }
+  if (tab.convertedFrom && samePath(tab.convertedFrom, target)) {
+    toast(`${basename(target)} is the file this note was made from. Choose another name.`, "error");
     return false;
   }
   return true;

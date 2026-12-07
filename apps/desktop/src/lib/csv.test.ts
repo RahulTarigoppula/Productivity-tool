@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { loadCsv, saveCsv, serializeCsv, setCell, emptyRow, insertColumn, deleteColumn, detectDelimiter, compareCells } from "./csv";
+import { loadCsv, saveCsv, serializeCsv, setCell, emptyRow, insertColumn, deleteColumn, detectDelimiter, compareCells, csvBreaks, withCsvBreaks } from "./csv";
 import { bytesEqual } from "./textcodec";
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
@@ -92,5 +92,26 @@ describe("sorting amounts", () => {
   it("sorts money and grouped numbers by value", () => {
     expect(["$1,200.50", "$300.00", "$45.10", "$12,000.00"].sort((a, b) => compareCells(a, b))).toEqual(["$45.10", "$300.00", "$1,200.50", "$12,000.00"]);
     expect(["2,50", "10,5", "1.234,00"].sort((a, b) => compareCells(a, b, true))).toEqual(["2,50", "10,5", "1.234,00"]);
+  });
+});
+
+describe("CSV line breaks by role (CSV shown as text)", () => {
+  const norm = (s: string) => s.replace(/\r\n?/g, "\n");
+  it("finds Excel's CRLF rows and LF inside cells, and puts them back", () => {
+    const raw = 'name,note\r\nPens,"two\nlines"\r\nInk,x\r\n';
+    const b = csvBreaks(raw, "csv");
+    expect(b).toEqual({ delimiter: ",", row: "\r\n", cell: "\n", mixed: false });
+    expect(withCsvBreaks(norm(raw), b)).toBe(raw);
+    // An edit, a new row and a new line inside a value follow the same roles.
+    const edited = 'name,note\nPens,"two\nlines\nmore"\nInk,y\nNew,"a\nb"';
+    expect(withCsvBreaks(edited, b)).toBe('name,note\r\nPens,"two\nlines\nmore"\r\nInk,y\r\nNew,"a\nb"');
+  });
+  it("says when one role mixes styles, and uses the most common one", () => {
+    const b = csvBreaks("a\r\nb\nc\r\n", "csv");
+    expect(b.mixed).toBe(true);
+    expect(b.row).toBe("\r\n");
+    expect(withCsvBreaks("a\nb\nc\n", b)).toBe("a\r\nb\r\nc\r\n");
+    // Without breaks inside values, new ones inside values use the row style.
+    expect(csvBreaks("a;b\r\n1;2\r\n").cell).toBe("\r\n");
   });
 });

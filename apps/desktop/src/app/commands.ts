@@ -204,11 +204,37 @@ export async function openTodaysNote() {
   const { join } = await import("../lib/paths");
   const dir = join(ws, "Daily");
   const path = join(dir, `${iso}.md`);
-  const meta = await platform.stat(path).catch(() => null);
-  if (!meta?.exists) {
-    await platform.createFolder(dir).catch(() => false);
-    await platform.writeFile(path, new TextEncoder().encode(template));
+  const { openPath, friendlyError } = await import("./actions");
+  const why = (e: unknown) => friendlyError(e instanceof Error ? e.message : String(e)).replace(/\.?$/, ".");
+  // The template is written only when the day's note is known not to exist: a failed check must
+  // never write over a note that is there but could not be looked at.
+  let meta;
+  try {
+    meta = await platform.stat(path);
+  } catch (e) {
+    toast(`Could not open today's note: ${why(e)}`, "error");
+    return;
   }
-  const { openPath } = await import("./actions");
+  if (meta.exists === false) {
+    try {
+      await platform.createFolder(dir);
+    } catch (e) {
+      const inTheWay = /in the way|not a directory|already exists|os error (17|20|183)\b/i.test(e instanceof Error ? e.message : String(e));
+      toast(
+        inTheWay
+          ? "Could not make today's note: there is a file named Daily in this folder, where the folder of daily notes goes. Rename or move that file and try again."
+          : `Could not make the Daily folder for today's note: ${why(e)}`,
+        "error",
+      );
+      return;
+    }
+    try {
+      // A version is kept of anything that might be there after all.
+      await platform.writeFile(path, new TextEncoder().encode(template), { snapshot: true });
+    } catch (e) {
+      toast(`Could not make today's note: ${why(e)}`, "error");
+      return;
+    }
+  }
   await openPath(path);
 }

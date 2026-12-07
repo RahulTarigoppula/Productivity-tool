@@ -25,8 +25,47 @@ describe("text tools", () => {
 
   it("formats JSON and says where it is broken", () => {
     expect(run("jsonFormat", '{"a":[1,2],"b":"x"}')).toBe('{\n  "a": [\n    1,\n    2\n  ],\n  "b": "x"\n}');
-    expect(run("jsonMinify", '{\n  "a": 1\n}\n')).toBe('{"a":1}');
-    expect(() => run("jsonFormat", '{"a": 1,}')).toThrow(/not valid JSON/);
+    expect(run("jsonMinify", '{\n  "a": 1\n}\n')).toBe('{"a":1}\n');
+    expect(() => run("jsonFormat", '{"a": 1,}')).toThrow(/not valid JSON \(line 1, column 9\)/);
+  });
+
+  it("keeps numbers, strings and repeated keys of JSON exactly as written", () => {
+    const src = '{"id": 12345678901234567890, "price": 1.10, "e": 1E+400, "a":1, "a":2, "s": "caf\\u00e9 \\/ \\"x\\"", "n": -0.0}';
+    expect(run("jsonMinify", src)).toBe('{"id":12345678901234567890,"price":1.10,"e":1E+400,"a":1,"a":2,"s":"caf\\u00e9 \\/ \\"x\\"","n":-0.0}');
+    expect(run("jsonFormat", src + "\n")).toBe(
+      '{\n  "id": 12345678901234567890,\n  "price": 1.10,\n  "e": 1E+400,\n  "a": 1,\n  "a": 2,\n  "s": "caf\\u00e9 \\/ \\"x\\"",\n  "n": -0.0\n}\n',
+    );
+    // Empty containers stay on one line; a top-level scalar is fine; CRLF text keeps CRLF.
+    expect(run("jsonFormat", '{"a":{},"b":[ ],"c":[{}]}')).toBe('{\n  "a": {},\n  "b": [],\n  "c": [\n    {}\n  ]\n}');
+    expect(run("jsonMinify", " 42 ")).toBe("42");
+    expect(run("jsonFormat", '{"a":[1]}\r\n')).toBe('{\r\n  "a": [\r\n    1\r\n  ]\r\n}\r\n');
+    // A formatted file minifies back to the same tokens and formats back to itself.
+    const pretty = run("jsonFormat", src);
+    expect(run("jsonMinify", pretty)).toBe(run("jsonMinify", src));
+    expect(run("jsonFormat", pretty)).toBe(pretty);
+  });
+
+  it("says where JSON is broken, and copes with deep nesting", () => {
+    const where = (t: string) => {
+      try {
+        run("jsonFormat", t);
+        return "valid";
+      } catch (e) {
+        return (e as Error).message;
+      }
+    };
+    expect(where('{\n  "a": 01\n}')).toMatch(/line 2, column 9/);
+    expect(where('{"a" 1}')).toMatch(/line 1, column 6/);
+    expect(where('{"a": "x\ny"}')).toMatch(/line 1, column 9/);
+    expect(where('{"a": "\\q"}')).toMatch(/line 1, column 9/);
+    expect(where('[1, 2')).toMatch(/line 1, column 6/);
+    expect(where('[1] 2')).toMatch(/line 1, column 5/);
+    expect(where("")).toMatch(/not valid JSON/);
+    expect(where("nul")).toMatch(/not valid JSON/);
+    expect(where("[1,]")).toMatch(/line 1, column 4/);
+    expect(where("{,}")).toMatch(/line 1, column 2/);
+    const deep = "[".repeat(100000) + "]".repeat(100000);
+    expect(run("jsonMinify", deep)).toBe(deep);
   });
 
   it("encodes and decodes Base64 and URLs, with any language", () => {

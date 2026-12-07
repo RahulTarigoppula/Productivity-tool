@@ -5,8 +5,9 @@ import { platform, type SnapshotInfo } from "../platform";
 import { basename, dirname, samePath } from "../lib/paths";
 import { detectKind, type Kind } from "../lib/formats";
 import { compareTabName } from "../lib/diff";
+import { bytesEqual } from "../lib/textcodec";
 import { getState, setState, updateTab, handles, tabBytes, toast, newId, savedTabs, type Tab } from "./store";
-import { activate, isTextual, writeDocument, updateTitle, friendlyError, explainError } from "./actions";
+import { activate, isTextual, writeDocument, updateTitle, friendlyError, explainError, refreshRecovery } from "./actions";
 import { ask } from "./dialogs";
 
 /** Larger texts are not compared (the view would become slow to scroll and edit). */
@@ -218,17 +219,46 @@ export function compareWithVersion(tab: Tab, snap: SnapshotInfo) {
   });
 }
 
-/** What to keep of a comparison's unsaved edits if the app closes before they are saved: the edited
- *  side, as unsaved changes to its file (the right side when both were edited). */
-export function recoveryCopy(tabId: string): { meta: { path: string | null; name: string; kind: Kind }; bytes: Uint8Array } | null {
+export interface SideRecovery {
+  side: SideName;
+  meta: { path: string | null; name: string; kind: Kind };
+  bytes: Uint8Array;
+}
+
+/** What to keep of a comparison's unsaved edits if the app closes before they are saved: each
+ *  edited side, as unsaved changes to its own file (one copy per side). Null when the comparison
+ *  is not shown (nothing can be read from it). */
+export function recoveryCopies(tabId: string): SideRecovery[] | null {
   const spec = specs.get(tabId);
   const ctl = controls.get(tabId);
   if (!spec || !ctl) return null;
   const dirty = ctl.dirtySides();
-  const side = (["right", "left"] as const).find((s) => dirty.includes(s) && spec[s].path);
-  if (!side) return null;
-  const s = spec[side];
-  return { meta: { path: s.path, name: s.label, kind: s.kind }, bytes: ctl.copySide(side) };
+  return (["left", "right"] as const)
+    .filter((name) => dirty.includes(name) && spec[name].path)
+    .map((name) => {
+      const s = spec[name];
+      return { side: name, meta: { path: s.path, name: s.label, kind: s.kind }, bytes: ctl.copySide(name) };
+    });
+}
+
+/** A compared file was renamed (F2) or its tab saved under a new name (Save As): the comparison
+ *  saves to the new file from now on. `written` is what Save As wrote there: when it is the side's
+ *  own text, the new file counts as unchanged since it was read, otherwise saving asks first. */
+export function comparedFileMoved(from: string, to: string, written?: { bytes: Uint8Array; meta: { size: number; modified: number } }) {
+  for (const [tabId, spec] of specs) {
+    let changed = false;
+    for (const s of [spec.left, spec.right]) {
+      if (!s.path || s.note || !samePath(s.path, from)) continue;
+      s.path = to;
+      s.label = basename(to);
+      s.detail = dirname(to);
+      if (written && bytesEqual(written.bytes, s.bytes)) s.meta = { size: written.meta.size, modified: written.meta.modified };
+      changed = true;
+    }
+    if (!changed) continue;
+    updateTab(tabId, { name: compareTabName(spec.left, spec.right) });
+    window.dispatchEvent(new CustomEvent("app:compare-changed", { detail: tabId }));
+  }
 }
 
 // ---------- saving ----------
@@ -296,5 +326,7 @@ export async function saveCompare(tabId: string, opts: { as?: boolean; explicit?
   const dirty = ctl.dirtySides().length > 0;
   updateTab(tabId, { dirty, saveState: failed ? "failed" : dirty ? "edited" : "saved" });
   updateTitle();
+  // The recovery copies follow: a side saved now is no longer kept as unsaved work.
+  if (saved) void refreshRecovery(tabId);
   return !dirty;
 }

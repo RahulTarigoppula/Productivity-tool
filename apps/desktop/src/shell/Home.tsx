@@ -112,16 +112,16 @@ export function Home() {
           <Search className="lead" />
           <input
             className="input"
-            placeholder="Find a recent file"
+            placeholder="Find a recent file (Enter searches everything)"
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && items[0]) void openPath(items[0].path);
               if (e.key === "Enter" && !items[0] && q) openPalette(q);
             }}
-            aria-label="Find a recent file"
+            aria-label="Find a recent file; Enter with no match searches all files and commands"
           />
-          <button className="kbd keys-only search-kbd" onClick={() => openPalette("")} title="Search files and commands" aria-label="Search files and commands, Ctrl+K" aria-keyshortcuts="Control+K">Ctrl+K</button>
+          <button className="kbd keys-only search-kbd" tabIndex={-1} onClick={() => openPalette("")} title="Search files and commands" aria-label="Search files and commands, Ctrl+K" aria-keyshortcuts="Control+K">Ctrl+K</button>
         </div>
 
         <h2>Create</h2>

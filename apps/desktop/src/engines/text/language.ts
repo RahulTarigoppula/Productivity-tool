@@ -37,13 +37,41 @@ const BY_EXTENSION: Record<string, string> = Object.assign(Object.create(null) a
   yml: "YAML", sql: "SQL", psql: "PostgreSQL", hql: "SQL", ps1: "PowerShell", psm1: "PowerShell", psd1: "PowerShell",
 });
 
+/** The real name shown for a file coloured by a relative ("Zig", not "Rust"). */
+const SHOWN_AS: Record<string, string> = Object.assign(Object.create(null) as Record<string, string>, {
+  ex: "Elixir", exs: "Elixir", eex: "Elixir template", heex: "Elixir template", leex: "Elixir template", zig: "Zig", nim: "Nim", nims: "Nim",
+  mojo: "Mojo", gd: "GDScript", sol: "Solidity", gql: "GraphQL", graphql: "GraphQL", prisma: "Prisma", tf: "Terraform", tfvars: "Terraform",
+  hcl: "HCL", nix: "Nix", bicep: "Bicep", svelte: "Svelte", astro: "Astro", razor: "Razor", cshtml: "Razor", vbhtml: "Razor",
+  hbs: "Handlebars", handlebars: "Handlebars", mustache: "Mustache", twig: "Twig", ejs: "EJS", erb: "ERB", njk: "Nunjucks", jsp: "JSP",
+  aspx: "ASP.NET", csproj: "MSBuild project", vbproj: "MSBuild project", fsproj: "MSBuild project", vcxproj: "MSBuild project",
+  props: "MSBuild", targets: "MSBuild", xaml: "XAML", axaml: "XAML", plist: "Property list", resx: "Resources", config: "Config",
+  wsdl: "WSDL", kml: "KML", gpx: "GPX", nuspec: "NuGet spec", ini: "INI", cfg: "Config", conf: "Config", reg: "Registry file", inf: "INF",
+  env: "Environment file", bat: "Batch", cmd: "Batch", ahk: "AutoHotkey", fish: "Fish", awk: "AWK", gradle: "Gradle", asm: "Assembly",
+  s: "Assembly", nasm: "Assembly", inc: "Include file", ino: "Arduino", pde: "Processing", cu: "CUDA", cuh: "CUDA", hlsl: "HLSL",
+  glsl: "GLSL", vert: "GLSL", frag: "GLSL", shader: "Shader", bas: "Visual Basic", vba: "VBA", cls: "VBA", adb: "Ada", ads: "Ada",
+  rkt: "Racket", el: "Emacs Lisp", lsp: "Lisp", purs: "PureScript", re: "Reason", res: "ReScript", gleam: "Gleam", bib: "BibTeX",
+  rst: "reStructuredText", adoc: "AsciiDoc", org: "Org", lock: "Lock file", jsonc: "JSON with comments", json5: "JSON5",
+  geojson: "GeoJSON", har: "HAR", ipynb: "Jupyter notebook", webmanifest: "Web manifest",
+  ".gitignore": "Git ignore", ".gitattributes": "Git attributes", ".gitconfig": "Git config", ".editorconfig": "EditorConfig",
+  ".env": "Environment file", ".npmrc": "npm config", Makefile: "Makefile", makefile: "Makefile", GNUmakefile: "Makefile", Procfile: "Procfile",
+});
+const shownCache = new Map<string, LanguageDescription>();
+/** The relative's colours under the file's own language name. */
+function shownAs(key: string, base: LanguageDescription | null): LanguageDescription | null {
+  const name = SHOWN_AS[key];
+  if (!base || !name || name === base.name) return base;
+  let d = shownCache.get(name);
+  if (!d) shownCache.set(name, (d = LanguageDescription.of({ name, load: () => base.load() })));
+  return d;
+}
+
 export function detectLanguage(name: string, firstLine: string): LanguageDescription | null {
   const base = name.split(/[\\/]/).pop() ?? name;
-  if (EXTRA_NAMES[base]) return LanguageDescription.matchLanguageName(languages, EXTRA_NAMES[base], true);
-  const byName = LanguageDescription.matchFilename(languages, base);
-  if (byName) return byName;
+  if (EXTRA_NAMES[base]) return shownAs(base, LanguageDescription.matchLanguageName(languages, EXTRA_NAMES[base], true));
   const ext = /\.([^.]+)$/.exec(base)?.[1].toLowerCase();
-  if (ext && BY_EXTENSION[ext]) return LanguageDescription.matchLanguageName(languages, BY_EXTENSION[ext], true);
+  const byName = LanguageDescription.matchFilename(languages, base);
+  if (byName) return ext ? shownAs(ext, byName) : byName;
+  if (ext && BY_EXTENSION[ext]) return shownAs(ext, LanguageDescription.matchLanguageName(languages, BY_EXTENSION[ext], true));
   const m = /^#!\s*(?:\/usr\/bin\/env\s+)?\S*?([A-Za-z0-9]+)(?:\s|$)/.exec(firstLine);
   if (m && SHEBANG[m[1]]) return LanguageDescription.matchLanguageName(languages, SHEBANG[m[1]], true);
   if (/^\s*<\?xml/.test(firstLine)) return LanguageDescription.matchLanguageName(languages, "XML", true);

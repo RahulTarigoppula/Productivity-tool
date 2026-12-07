@@ -3,7 +3,11 @@ import { VIDEO } from "../lib/formats";
 import type { Kind } from "../lib/formats";
 import { extname } from "../lib/paths";
 
-const CODE = new Set(["js", "ts", "tsx", "jsx", "py", "rs", "go", "java", "c", "cpp", "h", "hpp", "cs", "rb", "php", "swift", "kt", "sh", "ps1", "json", "yaml", "yml", "toml", "xml", "html", "css", "scss", "sql", "lua", "r", "dart", "vue", "svelte"]);
+/** Text files that read as documents; every other text file is code or configuration (#25).
+ *  Decided by name alone, so the icon never waits for the language list to load. */
+const PLAIN = new Set(["", "txt", "text", "log", "nfo", "me", "1st", "readme", "asc"]);
+const CODE_NAMES = /^(Dockerfile|Containerfile|Makefile|makefile|GNUmakefile|Jenkinsfile|Vagrantfile|Gemfile|Rakefile|Podfile|Brewfile|Procfile|CMakeLists\.txt|\.[\w.-]+)$/;
+const isCode = (name: string) => CODE_NAMES.test(name.split(/[\\/]/).pop() ?? name) || !PLAIN.has(extname(name));
 
 export function KindIcon({ kind, name, className }: { kind: Kind; name?: string; className?: string }) {
   const style = { color: `var(--k-${kind === "binary" || kind === "archive" ? "text" : kind === "media" ? "image" : kind === "compare" ? "markdown" : kind})` };
@@ -21,6 +25,6 @@ export function KindIcon({ kind, name, className }: { kind: Kind; name?: string;
     case "binary": return <File {...p} />;
     case "compare": return <GitCompareArrows {...p} />;
     default:
-      return name && CODE.has(extname(name)) ? <FileCode2 {...p} /> : <FileText {...p} />;
+      return name && isCode(name) ? <FileCode2 {...p} /> : <FileText {...p} />;
   }
 }

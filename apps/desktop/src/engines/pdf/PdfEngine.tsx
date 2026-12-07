@@ -591,7 +591,7 @@ export default function PdfEngine({ host }: { host: EngineHost }) {
       b("ink", "Draw", <PenLine />, () => setMode(mode === "ink" ? "none" : "ink"), "b", { active: mode === "ink", text: "Draw" }),
       b("sign", "Sign", <Signature />, () => setSigning(true), "b", { text: "Sign" }),
       b("rotl", "Rotate left", <RotateCcw />, () => void opsRef.current.rotate(-90), "c", { overflow: true }),
-      b("rotr", "Rotate right", <RotateCw />, () => void opsRef.current.rotate(90), "c", { text: "Rotate" }),
+      b("rotr", "Rotate right", <RotateCw />, () => void opsRef.current.rotate(90), "c"),
       b("del", "Delete pages", <Trash2 />, () => void opsRef.current.remove(), "c"),
       b("extract", "Extract pages to a new PDF", <FileOutput />, () => void opsRef.current.extract(), "c", { overflow: true }),
       b("insert", "Insert another PDF after this page", <FilePlus2 />, () => void opsRef.current.insert(), "c", { overflow: true }),

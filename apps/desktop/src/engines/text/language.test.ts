@@ -12,15 +12,15 @@ describe("language detection", () => {
     ]) expect(lang(f), f).toBe(n);
   });
 
-  it("colours languages without a highlighter of their own like their closest relative", () => {
-    expect(lang("mix.exs")).toBe("Ruby");
-    expect(lang("main.zig")).toBe("Rust");
-    expect(lang("App.svelte")).toBe("HTML");
-    expect(lang("app.csproj")).toBe("XML");
-    expect(lang("setup.ini")).toBe("Properties files");
-    expect(lang("build.bat")).toBe("Shell");
-    expect(lang("build.gradle")).toBe("Groovy");
-    expect(lang("main.tf")).toBe("TOML");
+  it("colours languages without a highlighter of their own like their closest relative, under their own name (#15)", () => {
+    expect(lang("mix.exs")).toBe("Elixir");
+    expect(lang("main.zig")).toBe("Zig");
+    expect(lang("app.csproj")).toBe("MSBuild project");
+    expect(lang("setup.ini")).toBe("INI");
+    expect(lang("build.bat")).toBe("Batch");
+    expect(lang("build.gradle")).toBe("Gradle");
+    expect(lang("main.tf")).toBe("Terraform");
+    expect(lang("App.svelte")).toBe("Svelte");
   });
 
   it("knows files by their whole name", () => {
@@ -28,7 +28,7 @@ describe("language detection", () => {
     expect(lang("CMakeLists.txt")).toBe("CMake");
     expect(lang("Gemfile")).toBe("Ruby");
     expect(lang(".bashrc")).toBe("Shell");
-    expect(lang("Makefile")).toBe("Shell");
+    expect(lang("Makefile")).toBe("Makefile");
   });
 
   it("recognises files without a telling name by how they start", () => {
